@@ -5,6 +5,7 @@ use std::time::SystemTime;
 use std::{env, fs, io};
 
 use serde::Deserialize;
+use toml_edit::{DocumentMut, Item, Table, TableLike, Value};
 
 use crate::gesture::Edge;
 use crate::shortcut::Shortcut;
@@ -31,6 +32,16 @@ pub enum Screen {
     Both,
 }
 
+impl Screen {
+    fn name(self) -> &'static str {
+        match self {
+            Screen::Laptop => "laptop",
+            Screen::External => "external",
+            Screen::Both => "both",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Action {
@@ -42,6 +53,32 @@ pub enum Action {
     Zoom,
     Shortcuts,
     Off,
+}
+
+impl Action {
+    pub const ALL: [Action; 8] = [
+        Action::Volume,
+        Action::Brightness,
+        Action::VideoSeek,
+        Action::Track,
+        Action::Scroll,
+        Action::Zoom,
+        Action::Shortcuts,
+        Action::Off,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            Action::Volume => "volume",
+            Action::Brightness => "brightness",
+            Action::VideoSeek => "video-seek",
+            Action::Track => "track",
+            Action::Scroll => "scroll",
+            Action::Zoom => "zoom",
+            Action::Shortcuts => "shortcuts",
+            Action::Off => "off",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -75,6 +112,18 @@ impl EdgeSettings {
             reversed: false,
             forward: None,
             back: None,
+        }
+    }
+
+    fn write(&self, table: &mut dyn TableLike) {
+        set(table, "action", self.action.name());
+        set(table, "sensitivity", self.sensitivity);
+        set(table, "width_mm", self.width_mm);
+        set(table, "reversed", self.reversed);
+        for (key, shortcut) in [("forward", &self.forward), ("back", &self.back)] {
+            if let Some(shortcut) = shortcut {
+                set(table, key, shortcut.to_string());
+            }
         }
     }
 
@@ -122,6 +171,53 @@ impl Config {
             Edge::Bottom => &self.bottom,
         }
     }
+
+    pub fn edge_mut(&mut self, edge: Edge) -> &mut EdgeSettings {
+        match edge {
+            Edge::Left => &mut self.left,
+            Edge::Right => &mut self.right,
+            Edge::Bottom => &mut self.bottom,
+        }
+    }
+
+    /// Puts these settings into the text of a settings file. Comments stay.
+    fn write(&self, text: &str) -> Result<String, String> {
+        let mut document: DocumentMut = text.parse().map_err(|e| format!("{e}"))?;
+        let root = document.as_table_mut();
+        set(root, "brightness_screen", self.brightness_screen.name());
+        set(
+            root,
+            "disabled_apps",
+            self.disabled_apps.iter().collect::<Value>(),
+        );
+        set(root, "level_bar", self.level_bar);
+        set(root, "start_with_windows", self.start_with_windows);
+        for (name, edge) in [
+            ("left", &self.left),
+            ("right", &self.right),
+            ("bottom", &self.bottom),
+        ] {
+            let item = root.entry(name).or_insert(Item::Table(Table::new()));
+            edge.write(item.as_table_like_mut().ok_or("an edge is not a table")?);
+        }
+        Ok(document.to_string())
+    }
+}
+
+/// Changes a value and keeps the comments around it.
+fn set(table: &mut dyn TableLike, key: &str, value: impl Into<Value>) {
+    let mut value = value.into();
+    match table.get_mut(key) {
+        Some(item) => {
+            if let Some(old) = item.as_value() {
+                *value.decor_mut() = old.decor().clone();
+            }
+            *item = Item::Value(value);
+        }
+        None => {
+            table.insert(key, Item::Value(value));
+        }
+    }
 }
 
 /// The settings file and the time it was last read.
@@ -167,6 +263,29 @@ impl ConfigFile {
         self.modified = Some(modified);
         Some(Config::parse(&text))
     }
+
+    pub fn save(&mut self, config: &Config) -> io::Result<()> {
+        let text = config
+            .write(&fs::read_to_string(&self.path)?)
+            .map_err(io::Error::other)?;
+        self.replace(&text)
+    }
+
+    /// Starts over with the default settings. The old file stays next to the
+    /// new one as `config.old.toml`.
+    pub fn reset(&mut self) -> io::Result<()> {
+        fs::copy(&self.path, self.path.with_extension("old.toml"))?;
+        self.replace(DEFAULT_FILE)
+    }
+
+    /// Replaces the file in one step, so nobody reads a half-written one.
+    fn replace(&mut self, text: &str) -> io::Result<()> {
+        let new = self.path.with_extension("new.toml");
+        fs::write(&new, text)?;
+        fs::rename(&new, &self.path)?;
+        self.modified = fs::metadata(&self.path)?.modified().ok();
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -199,6 +318,51 @@ mod tests {
     }
 
     #[test]
+    fn every_setting_survives_a_save() {
+        let shortcut = |text: &str| Shortcut::try_from(text.to_string()).ok();
+        for action in Action::ALL {
+            for screen in [Screen::Laptop, Screen::External, Screen::Both] {
+                let edge = EdgeSettings {
+                    action,
+                    sensitivity: 2.5,
+                    width_mm: 12.0,
+                    reversed: true,
+                    forward: shortcut("Ctrl+Tab"),
+                    back: shortcut("Ctrl+Shift+Tab"),
+                };
+                let config = Config {
+                    brightness_screen: screen,
+                    disabled_apps: vec!["game.exe".into(), "a \"b\".exe".into()],
+                    level_bar: false,
+                    start_with_windows: false,
+                    left: edge.clone(),
+                    right: edge.clone(),
+                    bottom: edge,
+                };
+                for text in [DEFAULT_FILE, "", "left = { action = \"zoom\" }"] {
+                    assert_eq!(
+                        Config::parse(&config.write(text).unwrap()),
+                        Ok(config.clone())
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_save_keeps_the_rest_of_the_file() {
+        let text = DEFAULT_FILE.replace("\r\n", "\n");
+        assert_eq!(Config::default().write(&text).unwrap(), text);
+
+        let mut config = Config::default();
+        config.left.width_mm = 9.0;
+        let text = "# Mine\n[left] # Edge\naction = \"volume\"\n# Wide\nwidth_mm = 8.0 # mm\n";
+        let saved = config.write(text).unwrap();
+        assert!(saved.contains("# Wide\nwidth_mm = 9.0 # mm\n"), "{saved}");
+        assert!(saved.contains("[left] # Edge"), "{saved}");
+    }
+
+    #[test]
     fn a_saved_file_is_read_once() {
         let folder = env::temp_dir().join(format!("touchpad-test-{}", std::process::id()));
         let path = folder.join("config.toml");
@@ -212,6 +376,13 @@ mod tests {
         saved.set_modified(later).unwrap();
         let config = file.read_if_changed().unwrap().unwrap();
         assert_eq!(config.brightness_screen, Screen::Both);
+
+        // Its own save is not reported as a change, but others see it.
+        let mut other = ConfigFile::at(path.clone()).unwrap();
+        file.save(&Config::default()).unwrap();
+        assert_eq!(file.read_if_changed(), None);
+        assert_eq!(other.read_if_changed(), Some(Ok(Config::default())));
+        file.save(&config).unwrap();
 
         // Opening it again keeps the user's file.
         ConfigFile::at(path.clone()).unwrap();
