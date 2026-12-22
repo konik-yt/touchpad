@@ -1,6 +1,6 @@
 # Touchpad edge gestures: plan
 
-Status: approved. Stages 1 to 3 are done. Stage 4 is in progress.
+Status: approved. Stages 1 to 4 are done. Stage 5 is next.
 
 ## What it does
 
