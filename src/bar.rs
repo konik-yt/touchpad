@@ -29,6 +29,8 @@ const WM_END: u32 = WM_APP + 2;
 const LONG: f32 = 224.0;
 const SHORT: f32 = 48.0;
 const MARGIN: f32 = 24.0;
+/// Clears the taskbar, which covers the bar if it hides automatically.
+const BOTTOM_MARGIN: f32 = 72.0;
 
 const BACKGROUND: u32 = 0xF0_20_20_20;
 const TRACK: u32 = 0x40_FF_FF_FF;
@@ -41,6 +43,9 @@ pub enum Source {
     Laptop,
     External,
 }
+
+const SOURCES: [Source; 3] = [Source::Volume, Source::Laptop, Source::External];
+const NO_SOURCE: isize = -1;
 
 /// Sends updates to the bar's own thread, so drawing never delays a gesture.
 #[derive(Clone, Copy)]
@@ -71,22 +76,22 @@ impl Bar {
     }
 
     /// Starts a slide. Only levels from `source` appear until the next one.
-    pub fn begin(&self, edge: Edge, source: Source) {
+    pub fn begin(&self, edge: Edge, source: Option<Source>) {
         self.post(WM_BEGIN, edge as usize, source);
     }
 
     pub fn level(&self, source: Source, level: f64) {
-        self.post(WM_LEVEL, (level * 100.0).round() as usize, source);
+        self.post(WM_LEVEL, (level * 100.0).round() as usize, Some(source));
     }
 
     pub fn end(&self) {
-        self.post(WM_END, 0, Source::Volume);
+        self.post(WM_END, 0, None);
     }
 
-    fn post(&self, message: u32, value: usize, source: Source) {
+    fn post(&self, message: u32, value: usize, source: Option<Source>) {
         if self.window != 0 {
             let window = HWND(self.window as _);
-            let source = LPARAM(source as isize);
+            let source = LPARAM(source.map_or(NO_SOURCE, |s| s as isize));
             let _ = unsafe { PostMessageW(Some(window), message, WPARAM(value), source) };
         }
     }
@@ -94,7 +99,7 @@ impl Bar {
 
 struct State {
     edge: Edge,
-    source: Source,
+    source: Option<Source>,
     sliding: bool,
     /// The percentage on screen, or `None` while the bar is hidden.
     shown: Option<usize>,
@@ -104,7 +109,7 @@ thread_local! {
     static STATE: RefCell<State> = const {
         RefCell::new(State {
             edge: Edge::Left,
-            source: Source::Volume,
+            source: None,
             sliding: false,
             shown: None,
         })
@@ -146,18 +151,18 @@ extern "system" fn on_message(
     match message {
         WM_BEGIN => STATE.with_borrow_mut(|state| {
             state.edge = [Edge::Left, Edge::Right, Edge::Bottom][value.0];
-            state.source = [Source::Volume, Source::Laptop, Source::External][source.0 as usize];
+            state.source = SOURCES.into_iter().find(|&s| s as isize == source.0);
             state.sliding = true;
             state.shown = None;
             let _ = unsafe { KillTimer(Some(window), HIDE_TIMER) };
         }),
         WM_LEVEL => STATE.with_borrow_mut(|state| {
-            if source.0 != state.source as isize {
+            let Some(shown) = state.source.filter(|&s| s as isize == source.0) else {
                 return;
-            }
+            };
             if state.shown != Some(value.0) {
                 state.shown = Some(value.0);
-                if let Err(e) = show(window, state.edge, state.source, value.0) {
+                if let Err(e) = show(window, state.edge, shown, value.0) {
                     eprintln!("The level bar could not be drawn: {e}");
                 }
             }
@@ -191,7 +196,10 @@ fn show(window: HWND, edge: Edge, source: Source, percent: usize) -> Result<()> 
     let position = match edge {
         Edge::Left => (area.left + margin, (area.top + area.bottom - h) / 2),
         Edge::Right => (area.right - margin - w, (area.top + area.bottom - h) / 2),
-        Edge::Bottom => ((area.left + area.right - w) / 2, area.bottom - margin - h),
+        Edge::Bottom => (
+            (area.left + area.right - w) / 2,
+            area.bottom - (BOTTOM_MARGIN * scale) as i32 - h,
+        ),
     };
     present(window, &canvas, position)?;
     unsafe {
