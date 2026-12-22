@@ -13,6 +13,7 @@ mod gesture;
 mod keys;
 mod level;
 mod shortcut;
+mod startup;
 mod touchpad;
 mod tray;
 mod volume;
