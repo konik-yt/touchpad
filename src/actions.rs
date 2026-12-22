@@ -222,4 +222,109 @@ mod tests {
         assert_eq!(screens(Screen::Both, true), (true, true));
         assert_eq!(screens(Screen::Both, false), (false, true));
     }
+
+    /// Runs each action and records what Windows receives. The hooks keep the
+    /// input away from other programs. Run it with `cargo test -- --ignored`.
+    #[test]
+    #[ignore = "sends real input"]
+    fn actions_send_the_right_input() {
+        let config = |action: &str| -> Config {
+            let keys = "forward = \"Ctrl+Tab\"\nback = \"Ctrl+Shift+Tab\"";
+            toml::from_str(&format!("[left]\naction = \"{action}\"\n{keys}")).unwrap()
+        };
+        let mut actions = Actions::new();
+        let mut check = |action, movements: &[f64], expected: &[&str]| {
+            let mut run = || {
+                capture::events(|| {
+                    actions.begin(Edge::Left, 72.0, &config(action));
+                    for &mm in movements {
+                        actions.add(mm, Instant::now());
+                    }
+                    actions.end();
+                })
+            };
+            // Hooks miss some wheel events that Windows does deliver, so a
+            // mismatch gets a few more tries.
+            let mut events = run();
+            for _ in 0..5 {
+                if events == expected {
+                    return;
+                }
+                events = run();
+            }
+            assert_eq!(events, expected, "{action} {movements:?}");
+        };
+        check(
+            "video-seek",
+            &[5.0, 5.0, -20.0],
+            &["+27", "-27", "+25", "-25", "+25", "-25"],
+        );
+        check("shortcuts", &[9.0], &["+11", "+09", "-09", "-11"]);
+        check(
+            "shortcuts",
+            &[-9.0],
+            &["+11", "+10", "+09", "-09", "-10", "-11"],
+        );
+        check("track", &[9.0, 30.0, -60.0], &["+B0", "-B0"]);
+        check("scroll", &[4.0, -8.0], &["wheel 60", "wheel -120"]);
+        check("zoom", &[-9.0], &["+11", "wheel -120", "-11"]);
+        check("off", &[40.0], &[]);
+    }
+
+    mod capture {
+        use std::cell::RefCell;
+        use std::time::Duration;
+
+        use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::*;
+
+        thread_local!(static EVENTS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) });
+
+        pub fn events(send: impl FnOnce()) -> Vec<String> {
+            unsafe {
+                let keys = SetWindowsHookExW(WH_KEYBOARD_LL, Some(on_key), None, 0).unwrap();
+                let mouse = SetWindowsHookExW(WH_MOUSE_LL, Some(on_mouse), None, 0).unwrap();
+                send();
+                let begin = std::time::Instant::now();
+                let mut message = MSG::default();
+                while begin.elapsed() < Duration::from_millis(200) {
+                    let _ = PeekMessageW(&mut message, None, 0, 0, PM_REMOVE);
+                }
+                UnhookWindowsHookEx(keys).unwrap();
+                UnhookWindowsHookEx(mouse).unwrap();
+            }
+            EVENTS.take()
+        }
+
+        /// Real typing and clicking pass through untouched.
+        unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+            let event = unsafe { *(lparam.0 as *const KBDLLHOOKSTRUCT) };
+            if code < 0 || !event.flags.contains(LLKHF_INJECTED) {
+                return unsafe { CallNextHookEx(None, code, wparam, lparam) };
+            }
+            let sign = if event.flags.contains(LLKHF_UP) {
+                '-'
+            } else {
+                '+'
+            };
+            // Windows reports the left or right version of each modifier.
+            let key = match event.vkCode {
+                0xA0 | 0xA1 => 0x10,
+                0xA2 | 0xA3 => 0x11,
+                key => key,
+            };
+            EVENTS.with_borrow_mut(|e| e.push(format!("{sign}{key:02X}")));
+            LRESULT(1)
+        }
+
+        unsafe extern "system" fn on_mouse(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+            if code < 0 || wparam.0 as u32 != WM_MOUSEWHEEL {
+                return unsafe { CallNextHookEx(None, code, wparam, lparam) };
+            }
+            let event = unsafe { *(lparam.0 as *const MSLLHOOKSTRUCT) };
+            let amount = (event.mouseData >> 16) as i16;
+            EVENTS.with_borrow_mut(|e| e.push(format!("wheel {amount}")));
+            LRESULT(1)
+        }
+    }
 }
