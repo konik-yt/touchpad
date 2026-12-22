@@ -131,8 +131,8 @@ impl EdgeSettings {
         if !(0.1..=10.0).contains(&self.sensitivity) {
             return Err(format!("{name}: sensitivity must be from 0.1 to 10"));
         }
-        if !(1.0..=30.0).contains(&self.width_mm) {
-            return Err(format!("{name}: width_mm must be from 1 to 30"));
+        if !(3.0..=30.0).contains(&self.width_mm) {
+            return Err(format!("{name}: width_mm must be from 3 to 30"));
         }
         if self.action == Action::Shortcuts && (self.forward.is_none() || self.back.is_none()) {
             return Err(format!("{name}: shortcuts needs both forward and back"));
@@ -311,6 +311,7 @@ mod tests {
             "[left]\naction = \"dance\"",
             "[left]\naction = \"volume\"\nsensitivity = 0",
             "[left]\naction = \"volume\"\nwidth_mm = nan",
+            "[left]\naction = \"volume\"\nwidth_mm = 2.0",
             "[left]\naction = \"shortcuts\"\nforward = \"Ctrl+Tab\"",
         ] {
             assert!(Config::parse(text).is_err(), "{text}");

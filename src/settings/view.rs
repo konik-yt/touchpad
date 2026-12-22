@@ -23,7 +23,7 @@ const FINGER_MM: f32 = 9.0;
 const SMALLEST_TARGET: f32 = 28.0;
 
 const SENSITIVITY: (f64, f64) = (0.1, 10.0);
-const WIDTH_MM: (f64, f64) = (1.0, 30.0);
+const WIDTH_MM: (f64, f64) = (3.0, 30.0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Id {
@@ -685,7 +685,7 @@ mod tests {
                 for _ in 0..200 {
                     view.step_slider(id, up);
                     assert!((0.1..=10.0).contains(&view.edge().sensitivity));
-                    assert!((1.0..=30.0).contains(&view.edge().width_mm));
+                    assert!((3.0..=30.0).contains(&view.edge().width_mm));
                 }
             }
             assert!(view.slider(id).abs() < 1e-9, "{id:?} reaches its start");
