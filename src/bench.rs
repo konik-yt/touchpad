@@ -14,8 +14,10 @@ use windows::core::Result;
 
 use crate::brightness::Brightness;
 use crate::cursor::Freeze;
+use crate::external::External;
 use crate::level::Level;
 use crate::volume::Volume;
+use crate::{display, foreground};
 
 const CHANGES: usize = 100;
 
@@ -23,6 +25,12 @@ pub fn run() -> Result<()> {
     println!("Changing each level by 1% and back, {CHANGES} times.");
     measure("volume", 10.0, Volume::open()?)?;
     measure("brightness", 30.0, Brightness::open()?)?;
+    match External::open() {
+        Ok(monitors) => measure_external(monitors)?,
+        Err(e) => println!("external monitor: not available ({e})"),
+    }
+    time_check("laptop screen on", display::laptop_screen_is_on);
+    time_check("program in front", foreground::program);
     check_freeze()
 }
 
@@ -50,6 +58,47 @@ fn measure(name: &str, limit_ms: f64, mut device: impl Level) -> Result<()> {
         at(1.0)
     );
     Ok(())
+}
+
+/// Times the calls separately, because reading a monitor back is slow.
+fn measure_external(mut monitors: External) -> Result<()> {
+    let ms = |begin: Instant| begin.elapsed().as_secs_f64() * 1000.0;
+    let begin = Instant::now();
+    let start = monitors.get()?;
+    let read = ms(begin);
+    let other = if start > 0.5 {
+        start - 0.05
+    } else {
+        start + 0.05
+    };
+    let begin = Instant::now();
+    let changed = monitors.set(other);
+    let write = ms(begin);
+    let seen = changed.and_then(|()| monitors.get());
+    monitors.set(start)?;
+    println!(
+        "external monitor: read {read:.0} ms, change {write:.0} ms, level {}",
+        if (seen? - other).abs() < 0.011 {
+            "changes"
+        } else {
+            "DOES NOT CHANGE"
+        }
+    );
+    Ok(())
+}
+
+fn time_check<T: std::fmt::Debug>(name: &str, check: impl Fn() -> T) {
+    let mut slowest = Duration::ZERO;
+    for _ in 0..CHANGES {
+        let begin = Instant::now();
+        check();
+        slowest = slowest.max(begin.elapsed());
+    }
+    println!(
+        "{name}: {:?} (slowest check {:.2} ms)",
+        check(),
+        slowest.as_secs_f64() * 1000.0
+    );
 }
 
 /// Returns milliseconds, or infinity if the level never changed.
