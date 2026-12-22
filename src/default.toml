@@ -8,7 +8,7 @@ brightness_screen = "laptop"
 # Example: disabled_apps = ["game.exe", "photoshop.exe"]
 disabled_apps = []
 
-# Shows a bar on the screen while the volume or brightness changes.
+# Shows a bar on the screen while the volume, brightness or video position changes.
 level_bar = true
 
 # Starts the app when you sign in to Windows.
@@ -21,6 +21,9 @@ start_with_windows = true
 # sensitivity  1.0 is normal and 2.0 is twice as fast (0.1 to 10)
 # width_mm     How wide the strip is (1 to 30)
 # reversed     true swaps the direction
+#
+# For "video-seek", a slide along the full edge covers the whole video. Lower the
+# sensitivity for finer control in long videos.
 #
 # "shortcuts" also needs the keys to press, for example:
 # forward = "Ctrl+Tab"         Sliding up or right

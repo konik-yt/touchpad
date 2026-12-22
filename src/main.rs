@@ -15,6 +15,7 @@ mod foreground;
 mod gesture;
 mod keys;
 mod level;
+mod media;
 mod shortcut;
 mod startup;
 mod touchpad;

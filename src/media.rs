@@ -1,0 +1,291 @@
+//! Moves through the video or song that is playing, scaled to its length.
+//!
+//! Players share their length and position with Windows, which also shows them
+//! in its media popup. For a player that does not, the arrow keys are used.
+
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use windows::Foundation::DateTime;
+use windows::Media::Control::{
+    GlobalSystemMediaTransportControlsSession as Session,
+    GlobalSystemMediaTransportControlsSessionManager as Manager,
+    GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status,
+};
+use windows::Win32::Foundation::E_NOTIMPL;
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+use windows::Win32::UI::Input::KeyboardAndMouse::{VK_LEFT, VK_RIGHT};
+use windows::core::{Error, Result};
+
+use crate::actions::{STEP_MM, Steps};
+use crate::keys;
+
+/// The shortest time between two jumps. A video that has to jump again before
+/// it has drawn a frame would look frozen during the slide.
+const JUMP_INTERVAL: Duration = Duration::from_millis(100);
+/// Live streams can report an endless length.
+const LONGEST_SECONDS: f64 = 24.0 * 3600.0;
+/// Windows counts time in units of 100 nanoseconds.
+const TICKS: f64 = 10_000_000.0;
+
+enum Command {
+    /// Holds the movement in millimetres that covers the whole video.
+    Begin(f64),
+    Move(f64),
+}
+
+/// Sends slides to a worker thread, so a slow player never delays touch input.
+pub struct Media {
+    commands: Sender<Command>,
+}
+
+impl Media {
+    /// `show` receives the position and the length in seconds.
+    pub fn spawn(show: impl Fn(f64, f64) + Send + 'static) -> Self {
+        let (commands, receiver) = mpsc::channel();
+        thread::spawn(move || run(&receiver, show));
+        Self { commands }
+    }
+
+    pub fn begin(&self, full_mm: f64) {
+        let _ = self.commands.send(Command::Begin(full_mm));
+    }
+
+    pub fn add(&self, mm: f64) {
+        let _ = self.commands.send(Command::Move(mm));
+    }
+}
+
+enum Target {
+    Video(Video),
+    Keys(Steps),
+}
+
+struct Video {
+    session: Session,
+    timeline: Timeline,
+    full_mm: f64,
+    /// Whether the player still has to jump to the position.
+    waiting: bool,
+    last_jump: Option<Instant>,
+}
+
+fn run(commands: &Receiver<Command>, show: impl Fn(f64, f64)) {
+    if let Err(e) = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok() {
+        eprintln!("Media controls are not available: {e}");
+    }
+    let mut manager = None;
+    let mut target = Target::Keys(Steps::new(STEP_MM));
+    loop {
+        let command = match &target {
+            Target::Video(video) if video.waiting => commands.recv_timeout(video.next_jump()),
+            _ => commands.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        match command {
+            Ok(Command::Begin(full_mm)) => {
+                if let Target::Video(video) = &mut target {
+                    video.jump();
+                }
+                target = match find(&mut manager) {
+                    Ok((session, timeline)) => {
+                        show(timeline.position, timeline.length);
+                        Target::Video(Video {
+                            session,
+                            timeline,
+                            full_mm,
+                            waiting: false,
+                            last_jump: None,
+                        })
+                    }
+                    Err(e) => {
+                        println!("Using the arrow keys, because no player shares its length: {e}");
+                        Target::Keys(Steps::new(STEP_MM))
+                    }
+                };
+            }
+            Ok(Command::Move(mm)) => match &mut target {
+                Target::Video(video) => {
+                    let timeline = &mut video.timeline;
+                    video.waiting |= timeline.advance(mm / video.full_mm);
+                    show(timeline.position, timeline.length);
+                }
+                Target::Keys(steps) => {
+                    let steps = steps.take(mm);
+                    let key = if steps > 0 { VK_RIGHT } else { VK_LEFT };
+                    for _ in 0..steps.abs() {
+                        keys::press(&[key]);
+                    }
+                }
+            },
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+        if let Target::Video(video) = &mut target
+            && video.next_jump().is_zero()
+        {
+            video.jump();
+        }
+    }
+}
+
+impl Video {
+    /// How long to wait before the player may jump again.
+    fn next_jump(&self) -> Duration {
+        self.last_jump.map_or(Duration::ZERO, |last| {
+            JUMP_INTERVAL.saturating_sub(last.elapsed())
+        })
+    }
+
+    fn jump(&mut self) {
+        if !self.waiting {
+            return;
+        }
+        self.waiting = false;
+        self.last_jump = Some(Instant::now());
+        // The answer is not awaited, because a player can take long to give it.
+        let ticks = ((self.timeline.start + self.timeline.position) * TICKS) as i64;
+        if let Err(e) = self.session.TryChangePlaybackPositionAsync(ticks) {
+            eprintln!("The player did not jump: {e}");
+        }
+    }
+}
+
+/// Finds the player to control and where it is now.
+fn find(manager: &mut Option<Manager>) -> Result<(Session, Timeline)> {
+    let manager = match manager {
+        Some(manager) => manager,
+        None => manager.insert(Manager::RequestAsync()?.join()?),
+    };
+    let current = manager.GetCurrentSession()?;
+    // Windows can still point at a paused player while another one plays.
+    let session = if is_playing(&current) {
+        current
+    } else {
+        manager
+            .GetSessions()?
+            .into_iter()
+            .find(is_playing)
+            .unwrap_or(current)
+    };
+    let timeline = read(&session)?;
+    Ok((session, timeline))
+}
+
+fn is_playing(session: &Session) -> bool {
+    session
+        .GetPlaybackInfo()
+        .and_then(|info| info.PlaybackStatus())
+        .is_ok_and(|status| status == Status::Playing)
+}
+
+/// Where a player is, in seconds.
+#[derive(Debug, PartialEq)]
+struct Timeline {
+    start: f64,
+    length: f64,
+    /// Counted from the start.
+    position: f64,
+}
+
+impl Timeline {
+    /// Returns `None` if there is no length to scale a slide to.
+    fn new(start: f64, end: f64, position: f64) -> Option<Self> {
+        let length = end - start;
+        (length > 0.0 && length < LONGEST_SECONDS).then(|| Self {
+            start,
+            length,
+            position: (position - start).clamp(0.0, length),
+        })
+    }
+
+    /// Moves by a share of the length. Returns whether the position changed.
+    fn advance(&mut self, share: f64) -> bool {
+        let next = (self.position + share * self.length).clamp(0.0, self.length);
+        let changed = next != self.position;
+        self.position = next;
+        changed
+    }
+}
+
+fn read(session: &Session) -> Result<Timeline> {
+    let info = session.GetPlaybackInfo()?;
+    if !info.Controls()?.IsPlaybackPositionEnabled()? {
+        return Err(Error::new(E_NOTIMPL, "the player does not allow jumps"));
+    }
+    let timeline = session.GetTimelineProperties()?;
+    let seconds = |ticks: i64| ticks as f64 / TICKS;
+    let mut position = seconds(timeline.Position()?.duration);
+    if info.PlaybackStatus()? == Status::Playing {
+        // Players report the position only now and then.
+        let age = DateTime::now()
+            .checked_duration_since(timeline.LastUpdatedTime()?)
+            .map_or(0.0, |age| seconds(age.duration));
+        let rate = info.PlaybackRate().and_then(|r| r.Value()).unwrap_or(1.0);
+        position += age.max(0.0) * rate;
+    }
+    Timeline::new(
+        seconds(timeline.StartTime()?.duration),
+        seconds(timeline.EndTime()?.duration),
+        position,
+    )
+    .ok_or_else(|| Error::new(E_NOTIMPL, "the player reports no length"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_slide_is_scaled_to_the_length() {
+        let mut timeline = Timeline::new(0.0, 600.0, 60.0).unwrap();
+        assert!(timeline.advance(0.5));
+        assert_eq!(timeline.position, 360.0);
+        assert!(timeline.advance(2.0));
+        assert_eq!(timeline.position, 600.0);
+        assert!(!timeline.advance(0.1));
+        // Sliding back from the end responds at once.
+        assert!(timeline.advance(-0.25));
+        assert_eq!(timeline.position, 450.0);
+    }
+
+    /// Slides through whatever plays now. Run it with `cargo test -- --ignored`.
+    #[test]
+    #[ignore = "needs a playing video"]
+    fn a_playing_video_follows_the_slide() {
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap() };
+        let mut manager = None;
+        let begin = Instant::now();
+        let (session, before) = find(&mut manager).unwrap();
+        println!("first search {:?}, {before:?}", begin.elapsed());
+        assert!(is_playing(&session), "play a video first");
+        let begin = Instant::now();
+        find(&mut manager).unwrap();
+        println!("next search {:?}", begin.elapsed());
+
+        let media = Media::spawn(|_, _| {});
+        // Two slides in a row, so the second starts from a fresh jump.
+        for mm in [0.25, 0.25, -0.25] {
+            let from = read(&session).unwrap().position;
+            media.begin(100.0);
+            for _ in 0..50 {
+                media.add(mm);
+                thread::sleep(Duration::from_millis(8));
+            }
+            thread::sleep(Duration::from_millis(300));
+            let to = read(&session).unwrap();
+            let expected = from + mm * 0.5 * to.length;
+            println!(
+                "{from:.1} s to {:.1} s, expected {expected:.1} s",
+                to.position
+            );
+            assert!((to.position - expected).abs() < 2.0);
+        }
+    }
+
+    #[test]
+    fn a_player_without_a_usable_length_is_refused() {
+        assert_eq!(Timeline::new(0.0, 0.0, 0.0), None);
+        assert_eq!(Timeline::new(0.0, 1e11, 5.0), None);
+    }
+}
