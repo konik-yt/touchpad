@@ -13,17 +13,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{Result, w};
 
-use crate::brightness::Brightness;
+use crate::actions::Actions;
+use crate::config::{Action, Config, ConfigFile, EdgeSettings};
 use crate::cursor::Freeze;
+use crate::foreground;
 use crate::gesture::{Edge, Event, Recognizer, Strips};
-use crate::keys::Seek;
-use crate::level::Slider;
 use crate::touchpad::{self, Input, Touchpad};
-use crate::volume::Volume;
 
-/// The part of the pad's height that covers 0 to 100%. A finger cannot use the
-/// full height, because it has to start and stop on the pad.
-const FULL_SLIDE: f64 = 0.85;
 /// The cursor unfreezes if no touch report arrives for this long.
 const SILENCE: Duration = Duration::from_millis(500);
 const WATCHDOG: usize = 1;
@@ -35,19 +31,18 @@ struct Pad {
 }
 
 impl Pad {
-    fn new(touchpad: Touchpad) -> Self {
-        let recognizer = Recognizer::new(
-            touchpad.width(),
-            touchpad.height(),
-            Strips {
-                left: Some(8.0),
-                right: Some(8.0),
-                bottom: Some(8.0),
-            },
-        );
+    fn new(touchpad: Touchpad, strips: Strips) -> Self {
+        let recognizer = Recognizer::new(touchpad.width(), touchpad.height(), strips);
         Self {
             touchpad,
             recognizer,
+        }
+    }
+
+    fn edge_length(&self, edge: Edge) -> f64 {
+        match edge {
+            Edge::Left | Edge::Right => self.touchpad.height(),
+            Edge::Bottom => self.touchpad.width(),
         }
     }
 }
@@ -55,16 +50,22 @@ impl Pad {
 struct App {
     window: HWND,
     pads: Vec<Pad>,
-    volume: Slider,
-    brightness: Slider,
-    seek: Seek,
+    config: Config,
+    file: Option<ConfigFile>,
+    actions: Actions,
+    /// Whether the touch in progress began in a program where gestures are off.
+    disabled_here: bool,
     freeze: Option<Freeze>,
     last_report: Instant,
     slowest_update: Duration,
 }
 
 pub fn run() -> Result<()> {
-    let pads: Vec<_> = touchpad::connected().into_iter().map(Pad::new).collect();
+    let config = Config::default();
+    let pads: Vec<_> = touchpad::connected()
+        .into_iter()
+        .map(|touchpad| Pad::new(touchpad, strips(&config)))
+        .collect();
     if pads.is_empty() {
         eprintln!("This laptop has no Precision Touchpad, so edge gestures cannot work.");
         return Ok(());
@@ -99,13 +100,20 @@ pub fn run() -> Result<()> {
     let mut app = App {
         window,
         pads,
-        volume: Slider::spawn("volume", Volume::open),
-        brightness: Slider::spawn("brightness", Brightness::open),
-        seek: Seek::default(),
+        config,
+        file: ConfigFile::open()
+            .inspect_err(|e| eprintln!("Using the default settings, because the file failed: {e}"))
+            .ok(),
+        actions: Actions::new(),
+        disabled_here: false,
         freeze: None,
         last_report: Instant::now(),
         slowest_update: Duration::ZERO,
     };
+    if let Some(file) = &app.file {
+        println!("Settings: {}", file.path().display());
+    }
+    app.reload_settings();
     println!("Slide one finger along the left, right or bottom edge. Press Ctrl+C to quit.");
 
     let mut message = MSG::default();
@@ -131,15 +139,44 @@ impl App {
         };
         self.last_report = received;
         for report in input.reports() {
-            let pad = &mut self.pads[index];
-            let Some(contacts) = pad.touchpad.read(report) else {
+            let Some(contacts) = self.pads[index].touchpad.read(report) else {
                 continue;
             };
-            if let Some(event) = pad.recognizer.update(&contacts, button_held()) {
+            if !contacts.is_empty() && self.pads[index].recognizer.is_idle() {
+                self.on_touch();
+            }
+            let blocked = self.disabled_here || button_held();
+            let recognizer = &mut self.pads[index].recognizer;
+            if let Some(event) = recognizer.update(&contacts, blocked) {
                 self.on_event(event, index, received);
             }
         }
         self.slowest_update = self.slowest_update.max(received.elapsed());
+    }
+
+    /// Runs once when a finger first lands.
+    fn on_touch(&mut self) {
+        self.reload_settings();
+        let disabled = &self.config.disabled_apps;
+        self.disabled_here = !disabled.is_empty()
+            && foreground::program()
+                .is_some_and(|program| disabled.iter().any(|d| d.eq_ignore_ascii_case(&program)));
+    }
+
+    /// Reads the settings file if it changed. Wrong settings are reported and
+    /// the previous ones stay in use.
+    fn reload_settings(&mut self) {
+        match self.file.as_mut().and_then(ConfigFile::read_if_changed) {
+            Some(Ok(config)) => {
+                self.config = config;
+                for pad in &mut self.pads {
+                    pad.recognizer.set_strips(strips(&self.config));
+                }
+                println!("Settings loaded.");
+            }
+            Some(Err(e)) => eprintln!("The settings file has a mistake. {e}"),
+            None => {}
+        }
     }
 
     /// Windows gives a touchpad a new handle when it reconnects, for example
@@ -150,7 +187,10 @@ impl App {
             .iter()
             .position(|p| p.touchpad.device == input.device);
         known.or_else(|| {
-            self.pads.push(Pad::new(Touchpad::open(input.device)?));
+            self.pads.push(Pad::new(
+                Touchpad::open(input.device)?,
+                strips(&self.config),
+            ));
             Some(self.pads.len() - 1)
         })
     }
@@ -160,23 +200,16 @@ impl App {
             Event::Started(edge) => {
                 self.hold_cursor();
                 unsafe { SetTimer(Some(self.window), WATCHDOG, WATCHDOG_MS, None) };
-                match edge {
-                    Edge::Left => self.volume.begin(),
-                    Edge::Right => self.brightness.begin(),
-                    Edge::Bottom => self.seek.begin(),
-                }
+                let length = self.pads[pad].edge_length(edge);
+                self.actions.begin(edge, length, &self.config);
             }
-            Event::Moved(edge, mm) => {
+            Event::Moved(mm) => {
                 self.hold_cursor();
-                let level = mm / (self.pads[pad].touchpad.height() * FULL_SLIDE);
-                match edge {
-                    Edge::Left => self.volume.add(level, received),
-                    Edge::Right => self.brightness.add(level, received),
-                    Edge::Bottom => self.seek.add(mm),
-                }
+                self.actions.add(mm, received);
             }
             Event::Ended => {
                 self.freeze = None;
+                self.actions.end();
                 let _ = unsafe { KillTimer(Some(self.window), WATCHDOG) };
                 println!(
                     "Slide ended. Slowest touch update so far: {:.2} ms",
@@ -200,6 +233,15 @@ impl App {
             self.freeze = None;
             println!("No touch reports for {SILENCE:?}, so the cursor is free again.");
         }
+    }
+}
+
+fn strips(config: &Config) -> Strips {
+    let width = |edge: &EdgeSettings| (edge.action != Action::Off).then_some(edge.width_mm);
+    Strips {
+        left: width(&config.left),
+        right: width(&config.right),
+        bottom: width(&config.bottom),
     }
 }
 

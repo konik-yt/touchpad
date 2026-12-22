@@ -30,7 +30,7 @@ pub struct Contact {
 pub enum Event {
     Started(Edge),
     /// Distance since the last event. Up and right are positive.
-    Moved(Edge, f64),
+    Moved(f64),
     Ended,
 }
 
@@ -133,7 +133,7 @@ impl Recognizer {
                     edge,
                     last: contact,
                 };
-                (distance != 0.0).then_some(Event::Moved(edge, distance))
+                (distance != 0.0).then_some(Event::Moved(distance))
             }
             // The finger was replaced by another one between two reports.
             State::Pending { .. } | State::Sliding { .. } => {
@@ -194,19 +194,11 @@ mod tests {
     fn sliding_up_an_edge_is_positive() {
         assert_eq!(
             replay(&[(115.0, 50.0), (115.0, 47.0), (115.0, 42.0)]),
-            [
-                Event::Started(Edge::Right),
-                Event::Moved(Edge::Right, 5.0),
-                Event::Ended
-            ]
+            [Event::Started(Edge::Right), Event::Moved(5.0), Event::Ended]
         );
         assert_eq!(
             replay(&[(2.0, 20.0), (2.0, 23.0), (2.0, 28.0)]),
-            [
-                Event::Started(Edge::Left),
-                Event::Moved(Edge::Left, -5.0),
-                Event::Ended
-            ]
+            [Event::Started(Edge::Left), Event::Moved(-5.0), Event::Ended]
         );
     }
 
@@ -216,7 +208,7 @@ mod tests {
             replay(&[(50.0, 70.0), (53.0, 70.0), (57.0, 70.0)]),
             [
                 Event::Started(Edge::Bottom),
-                Event::Moved(Edge::Bottom, 4.0),
+                Event::Moved(4.0),
                 Event::Ended
             ]
         );

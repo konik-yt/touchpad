@@ -1,65 +1,82 @@
-//! Arrow key presses for video seek.
+//! Sends key presses and wheel movement to the program in front.
 
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
-    KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_LEFT, VK_RIGHT,
-};
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
-/// How far the finger moves for each key press.
-const MM_PER_PRESS: f64 = 8.0;
+/// One wheel notch in Windows' units.
+pub const NOTCH: i32 = 120;
 
-/// Turns movement into whole key presses and carries the remainder over.
-#[derive(Default)]
-pub struct Seek {
-    remainder: f64,
+/// Presses a key while holding the keys before it, then releases them all.
+pub fn press(keys: &[VIRTUAL_KEY]) {
+    let down = keys.iter().map(|&k| key(k, KEYBD_EVENT_FLAGS(0)));
+    let up = keys.iter().rev().map(|&k| key(k, KEYEVENTF_KEYUP));
+    send(&down.chain(up).collect::<Vec<_>>());
 }
 
-impl Seek {
-    pub fn begin(&mut self) {
-        self.remainder = 0.0;
-    }
+/// Positive amounts scroll up, or right if `horizontal`.
+pub fn scroll(amount: i32, horizontal: bool) {
+    send(&[wheel(amount, horizontal)]);
+}
 
-    pub fn add(&mut self, mm: f64) {
-        let presses = self.presses(mm);
-        let key = if presses > 0 { VK_RIGHT } else { VK_LEFT };
-        for _ in 0..presses.abs() {
-            press(key);
-        }
-    }
+/// Turns the wheel with Ctrl held, which zooms in most programs.
+pub fn zoom(notches: i32) {
+    send(&[
+        key(VK_CONTROL, KEYBD_EVENT_FLAGS(0)),
+        wheel(notches * NOTCH, false),
+        key(VK_CONTROL, KEYEVENTF_KEYUP),
+    ]);
+}
 
-    /// Positive numbers mean forward.
-    fn presses(&mut self, mm: f64) -> i32 {
-        self.remainder += mm;
-        let presses = (self.remainder / MM_PER_PRESS).trunc();
-        self.remainder -= presses * MM_PER_PRESS;
-        presses as i32
+fn send(events: &[INPUT]) {
+    unsafe { SendInput(events, size_of::<INPUT>() as i32) };
+}
+
+fn wheel(amount: i32, horizontal: bool) -> INPUT {
+    INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                mouseData: amount as u32,
+                dwFlags: if horizontal {
+                    MOUSEEVENTF_HWHEEL
+                } else {
+                    MOUSEEVENTF_WHEEL
+                },
+                ..Default::default()
+            },
+        },
     }
 }
 
-fn press(key: VIRTUAL_KEY) {
-    let event = |flags: KEYBD_EVENT_FLAGS| INPUT {
+fn key(key: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS) -> INPUT {
+    // Without this flag Windows treats these as number pad keys.
+    let extended = [
+        VK_LEFT,
+        VK_RIGHT,
+        VK_UP,
+        VK_DOWN,
+        VK_HOME,
+        VK_END,
+        VK_PRIOR,
+        VK_NEXT,
+        VK_INSERT,
+        VK_DELETE,
+        VK_LWIN,
+        VK_MEDIA_NEXT_TRACK,
+        VK_MEDIA_PREV_TRACK,
+    ]
+    .contains(&key);
+    INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
                 wVk: key,
-                dwFlags: KEYEVENTF_EXTENDEDKEY | flags,
+                dwFlags: if extended {
+                    flags | KEYEVENTF_EXTENDEDKEY
+                } else {
+                    flags
+                },
                 ..Default::default()
             },
         },
-    };
-    let events = [event(KEYBD_EVENT_FLAGS(0)), event(KEYEVENTF_KEYUP)];
-    unsafe { SendInput(&events, size_of::<INPUT>() as i32) };
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn small_movements_add_up_to_a_press() {
-        let mut seek = Seek::default();
-        assert_eq!(seek.presses(5.0), 0);
-        assert_eq!(seek.presses(5.0), 1);
-        assert_eq!(seek.presses(-18.0), -2);
     }
 }
