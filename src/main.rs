@@ -1,5 +1,6 @@
 mod brightness;
 mod gesture;
+mod keys;
 mod level;
 mod volume;
 
