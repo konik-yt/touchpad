@@ -1,5 +1,6 @@
 mod actions;
 mod app;
+mod bar;
 mod bench;
 mod brightness;
 mod canvas;
