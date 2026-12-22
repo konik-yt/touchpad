@@ -2,6 +2,7 @@ mod actions;
 mod app;
 mod bench;
 mod brightness;
+mod canvas;
 mod config;
 mod cursor;
 mod display;
