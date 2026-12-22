@@ -127,7 +127,7 @@ impl EdgeSettings {
         }
     }
 
-    fn check(&self, name: &str) -> Result<(), String> {
+    pub fn check(&self, name: &str) -> Result<(), String> {
         if !(0.1..=10.0).contains(&self.sensitivity) {
             return Err(format!("{name}: sensitivity must be from 0.1 to 10"));
         }

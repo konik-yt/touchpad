@@ -1,18 +1,19 @@
 //! The settings window. It runs as its own process, so closing it frees all of
 //! its memory. Every change goes to the settings file, and the app reads it.
 
+mod icons;
+mod pad;
 mod view;
 
 use std::cell::RefCell;
+use std::time::Instant;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
-    BITMAPINFO, BITMAPINFOHEADER, BeginPaint, ClientToScreen, DIB_RGB_COLORS, EndPaint,
-    GetMonitorInfoW, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
-    PAINTSTRUCT, SetDIBitsToDevice,
+    ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+    ScreenToClient,
 };
-use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::HRAWINPUT;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::ShellExecuteW;
@@ -21,17 +22,19 @@ use windows::core::{BOOL, HSTRING, PCWSTR, Result, w};
 
 use crate::config::{Action, Config, ConfigFile};
 use crate::foreground;
-use crate::gesture::Edge;
 use crate::shortcut::Shortcut;
 use crate::touchpad::{self, Input, Touchpad};
-use crate::{theme, tray};
-use view::{HEIGHT, Id, View, WIDTH, slider_share};
+use crate::{canvas, theme, tray};
+use view::{FONT_FILES, HEIGHT, Id, MARGIN, View, WIDTH};
 
 /// Starts this window instead of the app.
 pub const ARGUMENT: &str = "settings";
 const CLASS: PCWSTR = w!("TouchpadSettings");
-const STYLE: WINDOW_STYLE =
-    WINDOW_STYLE(WS_OVERLAPPED.0 | WS_CAPTION.0 | WS_SYSMENU.0 | WS_MINIMIZEBOX.0);
+/// The window draws its own frame. These keep Alt+Space and the taskbar working.
+const STYLE: WINDOW_STYLE = WINDOW_STYLE(WS_POPUP.0 | WS_SYSMENU.0 | WS_MINIMIZEBOX.0);
+const FRAME_TIMER: usize = 1;
+/// Windows rounds this to about 16 ms.
+const FRAME_MS: u32 = 10;
 /// The windows crate has this name only with its controls feature.
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
@@ -40,8 +43,8 @@ struct State {
     file: ConfigFile,
     pads: Vec<Touchpad>,
     scale: f32,
-    /// The slider that follows the mouse.
-    drag: Option<Id>,
+    /// When the last frame was drawn, or `None` while nothing moves.
+    last_frame: Option<Instant>,
 }
 
 thread_local!(static STATE: RefCell<Option<State>> = const { RefCell::new(None) });
@@ -64,26 +67,16 @@ pub fn run() -> Result<()> {
     let Some(config) = load(&mut file)? else {
         return Ok(());
     };
+    canvas::add_fonts(&FONT_FILES);
     let pads = touchpad::connected();
     let size = pads.first().map(|pad| (pad.width(), pad.height()));
     let light = theme::apps_are_light();
     STATE.set(Some(State {
-        view: View {
-            config,
-            selected: Edge::Left,
-            pad: size.unwrap_or((117.0, 72.0)),
-            touches: Vec::new(),
-            hover: None,
-            focus: Id::Edge(Edge::Left),
-            show_focus: false,
-            capturing: None,
-            problem: None,
-            light,
-        },
+        view: View::new(config, size.unwrap_or((117.0, 72.0)), light),
         file,
         pads,
         scale: 1.0,
-        drag: None,
+        last_frame: None,
     }));
 
     let window = create_window(light)?;
@@ -141,7 +134,7 @@ fn create_window(light: bool) -> Result<HWND> {
         };
         RegisterClassW(&class);
         let window = CreateWindowExW(
-            WINDOW_EX_STYLE(0),
+            WS_EX_LAYERED | WS_EX_APPWINDOW,
             CLASS,
             w!("touchpad settings"),
             STYLE,
@@ -154,8 +147,8 @@ fn create_window(light: bool) -> Result<HWND> {
             None,
             None,
         )?;
-        follow_theme(window, light);
         fit(window, GetDpiForWindow(window), None)?;
+        render(window);
         let _ = ShowWindow(window, SW_SHOWNORMAL);
         let _ = SetForegroundWindow(window);
         Ok(window)
@@ -169,35 +162,27 @@ fn fit(window: HWND, dpi: u32, corner: Option<POINT>) -> Result<()> {
         cbSize: size_of::<MONITORINFO>() as u32,
         ..Default::default()
     };
-    let mut frame = RECT::default();
     unsafe {
         let monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
         GetMonitorInfoW(monitor, &mut info).ok()?;
-        AdjustWindowRectExForDpi(&mut frame, STYLE, false, WINDOW_EX_STYLE(0), dpi)?;
     }
     let area = info.rcWork;
     let (wide, high) = (area.right - area.left, area.bottom - area.top);
-    let (frame_w, frame_h) = (frame.right - frame.left, frame.bottom - frame.top);
     let scale = (dpi as f32 / 96.0)
-        .min((wide - frame_w) as f32 / WIDTH)
-        .min((high - frame_h) as f32 / HEIGHT);
-    with_state(|state| state.scale = scale);
-    let w = (WIDTH * scale).round() as i32 + frame_w;
-    let h = (HEIGHT * scale).round() as i32 + frame_h;
+        .min(wide as f32 / WIDTH)
+        .min(high as f32 / HEIGHT);
+    with_state(|state| {
+        state.scale = scale;
+        state.view.restyled();
+    });
+    let size = |length: f32| ((length + 2.0 * MARGIN) * scale).round() as i32;
+    let (w, h) = (size(WIDTH), size(HEIGHT));
     let corner = corner.unwrap_or(POINT {
         x: area.left + (wide - w) / 2,
         y: area.top + (high - h) / 2,
     });
     let flags = SWP_NOZORDER | SWP_NOACTIVATE;
     unsafe { SetWindowPos(window, None, corner.x, corner.y, w, h, flags) }
-}
-
-/// Gives the title bar the same theme as the rest of the window.
-fn follow_theme(window: HWND, light: bool) {
-    let dark = BOOL::from(!light);
-    let size = size_of::<BOOL>() as u32;
-    let value = (&raw const dark).cast();
-    let _ = unsafe { DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, value, size) };
 }
 
 extern "system" fn on_message(
@@ -213,20 +198,41 @@ extern "system" fn on_message(
     };
     let redraw = |changed: Option<bool>| {
         if changed == Some(true) {
-            let _ = unsafe { InvalidateRect(Some(window), None, false) };
+            let resizing = with_state(|s| {
+                s.view.changed();
+                s.view.is_resizing()
+            });
+            render(window);
+            if resizing == Some(true) {
+                unsafe { SetTimer(Some(window), FRAME_TIMER, FRAME_MS, None) };
+            }
         }
         LRESULT(0)
     };
     match message {
-        WM_PAINT => {
-            paint(window);
-            LRESULT(0)
+        // The empty parts of the window move it, like a title bar.
+        WM_NCHITTEST => {
+            let (x, y) = point();
+            let mut at = POINT {
+                x: x as i32,
+                y: y as i32,
+            };
+            let _ = unsafe { ScreenToClient(window, &mut at) };
+            let part = with_state(|s| s.part_at((at.x as f32, at.y as f32)));
+            LRESULT(part.unwrap_or(HTCLIENT) as isize)
         }
-        // The whole window is painted at once, so clearing it only flickers.
-        WM_ERASEBKGND => LRESULT(1),
         WM_INPUT => {
-            redraw(with_state(|s| s.on_touch(HRAWINPUT(lparam.0 as _))));
+            if with_state(|s| s.on_touch(HRAWINPUT(lparam.0 as _))) == Some(true) {
+                unsafe { SetTimer(Some(window), FRAME_TIMER, FRAME_MS, None) };
+            }
             default()
+        }
+        WM_TIMER => {
+            if with_state(State::on_frame) != Some(true) {
+                let _ = unsafe { KillTimer(Some(window), FRAME_TIMER) };
+            }
+            render(window);
+            LRESULT(0)
         }
         WM_MOUSEMOVE => {
             let mut track = TRACKMOUSEEVENT {
@@ -240,27 +246,15 @@ extern "system" fn on_message(
         }
         WM_MOUSELEAVE => redraw(with_state(|s| s.view.hover.take().is_some())),
         WM_LBUTTONDOWN => {
-            unsafe { SetCapture(window) };
             let hit = with_state(|s| s.on_press(point())).flatten();
             redraw(Some(true));
             if hit == Some(Id::Apps) {
-                let _ = unsafe { ReleaseCapture() };
                 choose_apps(window);
+            } else if hit == Some(Id::Close) {
+                let _ = unsafe { DestroyWindow(window) };
             }
             LRESULT(0)
         }
-        WM_LBUTTONUP => {
-            // This also sends WM_CAPTURECHANGED, which ends the drag.
-            let _ = unsafe { ReleaseCapture() };
-            LRESULT(0)
-        }
-        WM_CAPTURECHANGED => redraw(with_state(|s| {
-            let dragged = s.drag.take().is_some();
-            if dragged {
-                s.save();
-            }
-            dragged
-        })),
         // Alt combinations arrive as system keys.
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             let key = VIRTUAL_KEY(wparam.0 as u16);
@@ -268,6 +262,10 @@ extern "system" fn on_message(
                 Some(Key::Used) => redraw(Some(true)),
                 Some(Key::OpenApps) => {
                     choose_apps(window);
+                    LRESULT(0)
+                }
+                Some(Key::Close) => {
+                    let _ = unsafe { DestroyWindow(window) };
                     LRESULT(0)
                 }
                 Some(Key::Unused) | None => default(),
@@ -283,9 +281,9 @@ extern "system" fn on_message(
         WM_KILLFOCUS => redraw(with_state(|s| s.view.capturing.take().is_some())),
         WM_SETTINGCHANGE => {
             let light = theme::apps_are_light();
-            follow_theme(window, light);
             redraw(with_state(|s| {
                 s.view.light = light;
+                s.view.restyled();
                 true
             }))
         }
@@ -308,44 +306,22 @@ extern "system" fn on_message(
     }
 }
 
-fn paint(window: HWND) {
-    let mut paint = PAINTSTRUCT::default();
-    let canvas = with_state(|s| s.view.draw(s.scale));
-    unsafe {
-        let dc = BeginPaint(window, &mut paint);
-        if let Some(canvas) = canvas {
-            let (w, h) = (canvas.width, canvas.height);
-            let info = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER {
-                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: w,
-                    // Negative means the first row is at the top.
-                    biHeight: -h,
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
-            let pixels = canvas.pixels().as_ptr().cast();
-            let (wide, high) = (w as u32, h as u32);
-            SetDIBitsToDevice(
-                dc,
-                0,
-                0,
-                wide,
-                high,
-                0,
-                0,
-                0,
-                high,
-                pixels,
-                &info,
-                DIB_RGB_COLORS,
-            );
-        }
-        let _ = EndPaint(window, &paint);
+/// Draws the window. Windows keeps the picture, so this runs only on changes.
+fn render(window: HWND) {
+    if let Some(canvas) = with_state(|s| s.view.draw(s.scale))
+        && let Err(e) = canvas.show_on(window, None)
+    {
+        eprintln!("The window could not be drawn: {e}");
     }
+}
+
+/// Whether Windows is set to show animations.
+fn wants_animation() -> bool {
+    let mut on = BOOL::from(true);
+    let value = (&raw mut on).cast();
+    let flags = SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0);
+    let _ = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(value), flags) };
+    on.as_bool()
 }
 
 fn is_held(key: VIRTUAL_KEY) -> bool {
@@ -356,10 +332,11 @@ enum Key {
     Used,
     Unused,
     OpenApps,
+    Close,
 }
 
 impl State {
-    /// Returns whether the window has to be drawn again.
+    /// Returns whether the animation has to start.
     fn on_touch(&mut self, handle: HRAWINPUT) -> bool {
         let Some(mut input) = Input::read(handle) else {
             return false;
@@ -376,26 +353,47 @@ impl State {
             }
         };
         let pad = &mut self.pads[index];
-        let mut changed = false;
+        let mut touched = false;
         for report in input.reports() {
-            if let Some(contacts) = pad.read(report)
-                && contacts != self.view.touches
-            {
-                self.view.pad = (pad.width(), pad.height());
-                self.view.touches = contacts;
-                changed = true;
+            if let Some(contacts) = pad.read(report) {
+                self.view.touch((pad.width(), pad.height()), &contacts);
+                touched = true;
             }
         }
-        changed
+        touched && self.last_frame.is_none()
+    }
+
+    /// Returns whether anything still moves.
+    fn on_frame(&mut self) -> bool {
+        let now = Instant::now();
+        let seconds = self.last_frame.map_or(0.016, |last| {
+            now.duration_since(last).as_secs_f32().min(0.05)
+        });
+        let moving = self.view.step(seconds, wants_animation());
+        self.last_frame = moving.then_some(now);
+        moving
+    }
+
+    /// Turns a pixel of the window into a place in the view.
+    fn place(&self, point: (f32, f32)) -> (f32, f32) {
+        let place = |pixel: f32| pixel / self.scale - MARGIN;
+        (place(point.0), place(point.1))
+    }
+
+    fn part_at(&self, point: (f32, f32)) -> u32 {
+        let (x, y) = self.place(point);
+        if !(0.0..WIDTH).contains(&x) || !(0.0..HEIGHT).contains(&y) {
+            HTNOWHERE
+        } else if self.view.hit(x, y).is_some() {
+            HTCLIENT
+        } else {
+            HTCAPTION
+        }
     }
 
     /// Returns whether the window has to be drawn again.
     fn on_move(&mut self, point: (f32, f32)) -> bool {
-        let (x, y) = (point.0 / self.scale, point.1 / self.scale);
-        if let Some(id) = self.drag {
-            self.drag_to(id, x);
-            return true;
-        }
+        let (x, y) = self.place(point);
         let hover = self.view.hit(x, y);
         let changed = hover != self.view.hover;
         self.view.hover = hover;
@@ -403,25 +401,13 @@ impl State {
     }
 
     fn on_press(&mut self, point: (f32, f32)) -> Option<Id> {
-        let (x, y) = (point.0 / self.scale, point.1 / self.scale);
+        let (x, y) = self.place(point);
         self.view.show_focus = false;
         self.view.capturing = None;
         let id = self.view.hit(x, y)?;
         self.view.focus = id;
-        if matches!(id, Id::Sensitivity | Id::Width) {
-            // The file is saved once, when the button goes up.
-            self.drag = Some(id);
-            self.drag_to(id, x);
-        } else {
-            self.activate(id);
-        }
+        self.activate(id);
         Some(id)
-    }
-
-    fn drag_to(&mut self, id: Id, x: f32) {
-        if let Some(place) = self.view.place(id) {
-            self.view.set_slider(id, slider_share(place, x));
-        }
     }
 
     fn on_key(&mut self, key: VIRTUAL_KEY) -> Key {
@@ -433,26 +419,23 @@ impl State {
             return Key::Unused;
         }
         let focus = self.view.focus;
-        let slider = matches!(focus, Id::Sensitivity | Id::Width);
         match key {
             VK_TAB if self.view.show_focus => {
                 self.view.focus = self.view.next_group(is_held(VK_SHIFT));
             }
             // The first press only shows where the focus is.
             VK_TAB => {}
-            VK_UP | VK_RIGHT | VK_DOWN | VK_LEFT if slider => {
-                let up = matches!(key, VK_UP | VK_RIGHT);
-                self.view.step_slider(focus, up);
-                self.save();
-            }
             VK_UP | VK_RIGHT | VK_DOWN | VK_LEFT => {
-                let next = self.view.next_choice(matches!(key, VK_UP | VK_LEFT));
+                let back = matches!(key, VK_UP | VK_LEFT);
+                let row = matches!(key, VK_UP | VK_DOWN);
+                let next = self.view.next_choice(back, row);
                 if next != focus {
                     self.view.focus = next;
                     self.activate(next);
                 }
             }
             VK_SPACE | VK_RETURN if focus == Id::Apps => return Key::OpenApps,
+            VK_SPACE | VK_RETURN if focus == Id::Close => return Key::Close,
             VK_SPACE | VK_RETURN => self.activate(focus),
             _ => return Key::Unused,
         }
@@ -492,17 +475,22 @@ impl State {
         match id {
             Id::Edge(edge) => {
                 self.view.selected = edge;
+                self.view.general = false;
+                return;
+            }
+            Id::General => {
+                self.view.general ^= true;
                 return;
             }
             Id::Forward | Id::Back => {
                 self.view.capturing = Some(id);
                 return;
             }
-            Id::Sensitivity | Id::Width | Id::Apps => return,
+            Id::Apps | Id::Close => return,
             Id::Screen(screen) => config.brightness_screen = screen,
             Id::LevelBar => config.level_bar ^= true,
             Id::Startup => config.start_with_windows ^= true,
-            Id::Reversed => self.view.edge_mut().reversed ^= true,
+            Id::Width(_) | Id::Speed(_) | Id::Direction(_) => self.view.choose(id),
             Id::Action(action) => {
                 let edge = self.view.edge_mut();
                 edge.action = action;
@@ -559,8 +547,8 @@ fn choose_apps(window: HWND) {
             && !apps.iter().any(|app| app.eq_ignore_ascii_case(name))
     });
     let mut corner = POINT {
-        x: (place.x * scale) as i32,
-        y: ((place.y + place.h) * scale) as i32,
+        x: ((place.x + MARGIN) * scale) as i32,
+        y: ((place.y + place.h + MARGIN) * scale) as i32,
     };
     // The state is not borrowed here, because the menu runs its own message
     // loop that can call the window again.
@@ -598,6 +586,7 @@ fn choose_apps(window: HWND) {
     with_state(|s| {
         s.view.config.disabled_apps = apps;
         s.save();
+        s.view.changed();
     });
-    let _ = unsafe { InvalidateRect(Some(window), None, false) };
+    render(window);
 }
