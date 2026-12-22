@@ -1,6 +1,7 @@
 mod app;
 mod bench;
 mod brightness;
+mod config;
 mod cursor;
 mod gesture;
 mod keys;
