@@ -1,7 +1,5 @@
 //! Turns touch positions into edge slides. This module makes no Windows calls.
 
-/// Width of each edge strip.
-const STRIP_MM: f64 = 8.0;
 /// How far a finger moves before the touch becomes a slide or a normal touch.
 const START_MM: f64 = 2.0;
 
@@ -10,6 +8,14 @@ pub enum Edge {
     Left,
     Right,
     Bottom,
+}
+
+/// The width of each edge strip in millimetres. An edge that is off has none.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Strips {
+    pub left: Option<f64>,
+    pub right: Option<f64>,
+    pub bottom: Option<f64>,
 }
 
 /// One finger on the pad, in millimetres from the top left corner.
@@ -47,20 +53,32 @@ enum State {
 pub struct Recognizer {
     width: f64,
     height: f64,
+    strips: Strips,
     state: State,
 }
 
 impl Recognizer {
-    pub fn new(width: f64, height: f64) -> Self {
+    pub fn new(width: f64, height: f64, strips: Strips) -> Self {
         Self {
             width,
             height,
+            strips,
             state: State::Idle,
         }
     }
 
-    /// Takes every finger currently on the pad.
-    pub fn update(&mut self, contacts: &[Contact], button_held: bool) -> Option<Event> {
+    /// Whether the next contact begins a new touch.
+    pub fn is_idle(&self) -> bool {
+        matches!(self.state, State::Idle)
+    }
+
+    pub fn set_strips(&mut self, strips: Strips) {
+        self.strips = strips;
+    }
+
+    /// Takes every finger currently on the pad. A blocked touch stays normal
+    /// until every finger lifts.
+    pub fn update(&mut self, contacts: &[Contact], blocked: bool) -> Option<Event> {
         let was_sliding = matches!(self.state, State::Sliding { .. });
         let ended = was_sliding.then_some(Event::Ended);
 
@@ -72,7 +90,7 @@ impl Recognizer {
             self.state = State::Ignored;
             return ended;
         };
-        if button_held {
+        if blocked {
             self.state = State::Ignored;
             return ended;
         }
@@ -132,11 +150,12 @@ impl Recognizer {
 
     /// The edge a touch at `start` controls when it moves in the given direction.
     fn edge_for(&self, start: Contact, horizontal: bool) -> Option<Edge> {
+        let within = |strip: Option<f64>, distance: f64| strip.is_some_and(|mm| distance <= mm);
         if horizontal {
-            (start.y >= self.height - STRIP_MM).then_some(Edge::Bottom)
-        } else if start.x <= STRIP_MM {
+            within(self.strips.bottom, self.height - start.y).then_some(Edge::Bottom)
+        } else if within(self.strips.left, start.x) {
             Some(Edge::Left)
-        } else if start.x >= self.width - STRIP_MM {
+        } else if within(self.strips.right, self.width - start.x) {
             Some(Edge::Right)
         } else {
             None
@@ -150,6 +169,11 @@ mod tests {
 
     const W: f64 = 117.0;
     const H: f64 = 72.0;
+    const STRIPS: Strips = Strips {
+        left: Some(8.0),
+        right: Some(8.0),
+        bottom: Some(8.0),
+    };
 
     fn at(x: f64, y: f64) -> Contact {
         Contact { id: 1, x, y }
@@ -157,7 +181,7 @@ mod tests {
 
     /// Replays one finger along a path, then lifts it.
     fn replay(path: &[(f64, f64)]) -> Vec<Event> {
-        let mut r = Recognizer::new(W, H);
+        let mut r = Recognizer::new(W, H, STRIPS);
         let mut events: Vec<_> = path
             .iter()
             .filter_map(|&(x, y)| r.update(&[at(x, y)], false))
@@ -227,7 +251,7 @@ mod tests {
 
     #[test]
     fn a_second_finger_cancels_until_every_finger_lifts() {
-        let mut r = Recognizer::new(W, H);
+        let mut r = Recognizer::new(W, H, STRIPS);
         r.update(&[at(2.0, 50.0)], false);
         r.update(&[at(2.0, 45.0)], false);
         let second = Contact {
@@ -249,9 +273,27 @@ mod tests {
     }
 
     #[test]
-    fn a_held_button_prevents_a_slide() {
-        let mut r = Recognizer::new(W, H);
+    fn a_blocked_touch_never_starts_a_slide() {
+        let mut r = Recognizer::new(W, H, STRIPS);
         r.update(&[at(2.0, 50.0)], true);
         assert_eq!(r.update(&[at(2.0, 40.0)], false), None);
+    }
+
+    #[test]
+    fn strips_can_be_wider_or_off() {
+        let strips = Strips {
+            left: None,
+            right: Some(20.0),
+            bottom: None,
+        };
+        let mut r = Recognizer::new(W, H, strips);
+        r.update(&[at(2.0, 50.0)], false);
+        assert_eq!(r.update(&[at(2.0, 40.0)], false), None);
+        r.update(&[], false);
+        r.update(&[at(100.0, 50.0)], false);
+        assert_eq!(
+            r.update(&[at(100.0, 40.0)], false),
+            Some(Event::Started(Edge::Right))
+        );
     }
 }

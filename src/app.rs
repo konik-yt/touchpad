@@ -15,7 +15,7 @@ use windows::core::{Result, w};
 
 use crate::brightness::Brightness;
 use crate::cursor::Freeze;
-use crate::gesture::{Edge, Event, Recognizer};
+use crate::gesture::{Edge, Event, Recognizer, Strips};
 use crate::keys::Seek;
 use crate::level::Slider;
 use crate::touchpad::{self, Input, Touchpad};
@@ -36,7 +36,15 @@ struct Pad {
 
 impl Pad {
     fn new(touchpad: Touchpad) -> Self {
-        let recognizer = Recognizer::new(touchpad.width(), touchpad.height());
+        let recognizer = Recognizer::new(
+            touchpad.width(),
+            touchpad.height(),
+            Strips {
+                left: Some(8.0),
+                right: Some(8.0),
+                bottom: Some(8.0),
+            },
+        );
         Self {
             touchpad,
             recognizer,
