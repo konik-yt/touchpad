@@ -1,6 +1,6 @@
 # Touchpad edge gestures: plan
 
-Status: waiting for approval. No code exists yet.
+Status: approved. Stage 1 is in progress.
 
 ## What it does
 
@@ -120,4 +120,4 @@ Done when the downloaded `.exe` runs on this laptop and the speed limits pass ag
 - The level bar may not appear over games in exclusive fullscreen.
 - Windows may show an unknown publisher warning, because the `.exe` is not signed.
 - We can test only on this laptop. Other touchpads need reports from other people.
-- Windows one-finger edge scrolling conflicts with this app and has to be turned off.
+- Windows one-finger edge scrolling conflicts with this app and has to be turned off. The setting is under Bluetooth & devices, Touchpad, Scroll & zoom. A forum guide says it is stored as `SingleFingerPanningMode` in `HKCU\Software\Microsoft\Windows\CurrentVersion\PrecisionTouchPad`, where 0 is off, but we have not confirmed that.
