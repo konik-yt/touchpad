@@ -1,6 +1,6 @@
 # Touchpad edge gestures: plan
 
-Status: approved. Stages 1 and 2 are done. Stage 3 is in progress.
+Status: approved. Stages 1 to 3 are done. Stage 4 is in progress.
 
 ## What it does
 
@@ -124,5 +124,7 @@ Done when the downloaded `.exe` runs on this laptop and the speed limits pass ag
 - Arrow keys do something else when a video is not focused, such as moving a text cursor.
 - The level bar may not appear over games in exclusive fullscreen.
 - Windows may show an unknown publisher warning, because the `.exe` is not signed.
+- The settings window cannot record shortcuts that Windows keeps for itself, such as Win+L. The settings file accepts any combination of its named keys.
+- The settings window works with a mouse or keyboard, but screen readers cannot read it.
 - We can test only on this laptop. Other touchpads need reports from other people.
 - Windows one-finger edge scrolling conflicts with this app and has to be turned off. The setting is under Bluetooth & devices, Touchpad, Scroll & zoom. A forum guide says it is stored as `SingleFingerPanningMode` in `HKCU\Software\Microsoft\Windows\CurrentVersion\PrecisionTouchPad`, where 0 is off, but we have not confirmed that.
