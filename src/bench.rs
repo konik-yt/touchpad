@@ -119,15 +119,21 @@ fn check_freeze() -> Result<()> {
     let begin = Instant::now();
     let freeze = Freeze::start()?;
     let install = begin.elapsed();
-    nudge(40);
-    let frozen = cursor()?;
+    // Every move goes the same way, so any that slip through add up.
+    let mut slipped = 0;
+    let mut frozen = start;
+    for _ in 0..CHANGES {
+        nudge(2);
+        let now = cursor()?;
+        slipped += usize::from(now != frozen);
+        frozen = now;
+    }
     drop(freeze);
     nudge(40);
     let free = cursor()?;
     nudge(-40);
     println!(
-        "cursor: {} during a freeze, {} after it (starting a freeze took {:.2} ms)",
-        if frozen == start { "still" } else { "MOVED" },
+        "cursor: {slipped} of {CHANGES} moves slipped through a freeze, and it {} after it (starting a freeze took {:.2} ms)",
         if free != frozen { "moves" } else { "STUCK" },
         install.as_secs_f64() * 1000.0
     );
@@ -155,7 +161,7 @@ fn nudge(dx: i32) {
     // The hook runs only while this thread handles messages.
     let begin = Instant::now();
     let mut message = MSG::default();
-    while begin.elapsed() < Duration::from_millis(100) {
+    while begin.elapsed() < Duration::from_millis(10) {
         while unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
             unsafe { DispatchMessageW(&message) };
         }
