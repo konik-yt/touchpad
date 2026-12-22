@@ -3,6 +3,7 @@ mod bench;
 mod brightness;
 mod config;
 mod cursor;
+mod external;
 mod gesture;
 mod keys;
 mod level;
