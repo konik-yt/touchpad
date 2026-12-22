@@ -1,6 +1,6 @@
 # Touchpad edge gestures: plan
 
-Status: approved. Stages 1 and 2 are done. Stage 3 is in progress.
+Status: approved. Stages 1 to 4 are done. Stage 5 is next.
 
 ## What it does
 
@@ -16,7 +16,7 @@ It supports Windows 10 and 11 laptops with a Precision Touchpad. On any other to
 
 ## Gesture rules
 
-1. A slide can start only when a single finger first lands inside an edge strip. Strips are 8 mm wide by default.
+1. A slide can start only when a single finger first lands inside an edge strip. Strips are 8 mm wide by default and at least 3 mm.
 2. The slide starts after the finger moves 2 mm along the edge. If it moves 2 mm away from the edge direction first, the touch stays a normal touch until the finger lifts.
 3. In a bottom corner, the direction of the first 2 mm picks the edge.
 4. A second finger, or a mouse button that is already held down, cancels the gesture.
@@ -38,7 +38,7 @@ It supports Windows 10 and 11 laptops with a Precision Touchpad. On any other to
 - A list names the apps where gestures are disabled. It starts empty.
 - Start with Windows is on by default.
 
-The settings window shows a drawing of the touchpad. Clicking an edge selects it, and the edge being touched lights up. Changes apply immediately. The window follows the Windows light or dark theme.
+The settings window shows a 3D touchpad covered in dots. The dots under a finger rise and turn green, and a strip lights up where it is touched. Clicking a strip or its label selects that edge. Tiles choose the action, and buttons choose the width, the speed and the direction. The text uses Archivo Expanded, which is built into the `.exe` under the SIL Open Font License. Changes apply immediately. The window follows the Windows light or dark theme.
 
 The tray menu has Settings, Pause and Quit.
 
@@ -124,5 +124,7 @@ Done when the downloaded `.exe` runs on this laptop and the speed limits pass ag
 - Arrow keys do something else when a video is not focused, such as moving a text cursor.
 - The level bar may not appear over games in exclusive fullscreen.
 - Windows may show an unknown publisher warning, because the `.exe` is not signed.
+- The settings window cannot record shortcuts that Windows keeps for itself, such as Win+L. The settings file accepts any combination of its named keys.
+- The settings window works with a mouse or keyboard, but screen readers cannot read it.
 - We can test only on this laptop. Other touchpads need reports from other people.
 - Windows one-finger edge scrolling conflicts with this app and has to be turned off. The setting is under Bluetooth & devices, Touchpad, Scroll & zoom. A forum guide says it is stored as `SingleFingerPanningMode` in `HKCU\Software\Microsoft\Windows\CurrentVersion\PrecisionTouchPad`, where 0 is off, but we have not confirmed that.

@@ -19,7 +19,7 @@ start_with_windows = true
 # action       "volume", "brightness", "video-seek", "track", "scroll", "zoom",
 #              "shortcuts" or "off"
 # sensitivity  1.0 is normal and 2.0 is twice as fast (0.1 to 10)
-# width_mm     How wide the strip is (1 to 30)
+# width_mm     How wide the strip is (3 to 30)
 # reversed     true swaps the direction
 #
 # For "video-seek", a slide along the full edge covers the whole video. Lower the

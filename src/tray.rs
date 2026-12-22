@@ -2,30 +2,49 @@
 //! menu holds up every message on its thread.
 
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::env;
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
-use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_WARNING, NIM_ADD, NIM_DELETE, NIM_MODIFY,
-    NOTIFY_ICON_MESSAGE, NOTIFYICONDATAW, Shell_NotifyIconW, ShellExecuteW,
+    NOTIFY_ICON_MESSAGE, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{HSTRING, PCWSTR, Result, w};
+use windows::core::{PCWSTR, Result, w};
 
 use crate::canvas::{Canvas, Rect};
+use crate::{settings, theme};
 
 const ICON_ID: u32 = 1;
 /// Mouse events on the icon.
 const WM_ICON: u32 = WM_APP;
 const WM_NOTIFY_USER: u32 = WM_APP + 1;
+const WM_SETTINGS_CHANGED: u32 = WM_APP + 2;
+const CLASS: PCWSTR = w!("TouchpadTray");
 
 const SETTINGS: usize = 1;
 const PAUSE: usize = 2;
 const QUIT: usize = 3;
+
+/// What the tray asks the app to do.
+pub enum Request {
+    Quit,
+    ReloadSettings,
+}
+
+/// Called by the settings window, which is another process. Without this the
+/// app would notice a change only at the next touch.
+pub fn settings_changed() {
+    unsafe {
+        if let Ok(window) = FindWindowW(CLASS, None) {
+            let _ = PostMessageW(Some(window), WM_SETTINGS_CHANGED, WPARAM(0), LPARAM(0));
+        }
+    }
+}
 
 struct Shared {
     paused: AtomicBool,
@@ -39,8 +58,8 @@ pub struct Tray {
 }
 
 impl Tray {
-    /// `quit` runs on the tray's thread when the user chooses Quit.
-    pub fn spawn(settings: Option<PathBuf>, quit: impl Fn() + Send + 'static) -> Self {
+    /// `tell` runs on the tray's thread.
+    pub fn spawn(tell: impl Fn(Request) + Send + 'static) -> Self {
         let shared = Arc::new(Shared {
             paused: AtomicBool::new(false),
             notice: Mutex::new(String::new()),
@@ -50,8 +69,7 @@ impl Tray {
         thread::spawn(move || {
             STATE.set(Some(State {
                 shared: tray_shared,
-                settings,
-                quit: Box::new(quit),
+                tell: Box::new(tell),
                 icon: HICON::default(),
                 taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
             }));
@@ -90,8 +108,7 @@ impl Tray {
 
 struct State {
     shared: Arc<Shared>,
-    settings: Option<PathBuf>,
-    quit: Box<dyn Fn()>,
+    tell: Box<dyn Fn(Request)>,
     icon: HICON,
     /// Explorer broadcasts this message after it restarts.
     taskbar_created: u32,
@@ -108,7 +125,7 @@ fn with_state<T>(run: impl FnOnce(&mut State) -> T) -> Option<T> {
 fn create_window() -> Result<HWND> {
     let class = WNDCLASSW {
         lpfnWndProc: Some(on_message),
-        lpszClassName: w!("TouchpadTray"),
+        lpszClassName: CLASS,
         ..Default::default()
     };
     unsafe {
@@ -151,6 +168,9 @@ extern "system" fn on_message(
         }
         WM_NOTIFY_USER => {
             with_state(|state| state.show_notice(window));
+        }
+        WM_SETTINGS_CHANGED => {
+            with_state(|state| (state.tell)(Request::ReloadSettings));
         }
         // Windows sends this when the user switches between light and dark.
         WM_SETTINGCHANGE => {
@@ -200,28 +220,19 @@ impl State {
             QUIT => {
                 let data = self.data(window);
                 let _ = unsafe { Shell_NotifyIconW(NIM_DELETE, &data) };
-                (self.quit)();
+                (self.tell)(Request::Quit);
             }
             _ => {}
         }
     }
 
-    /// Opens the settings file in Notepad until there is a settings window.
+    /// The window is its own process, so closing it frees all of its memory.
     fn open_settings(&self) {
-        let Some(path) = &self.settings else {
-            return;
-        };
-        let argument = HSTRING::from(format!("\"{}\"", path.display()));
-        unsafe {
-            ShellExecuteW(
-                None,
-                None,
-                w!("notepad.exe"),
-                &argument,
-                None,
-                SW_SHOWNORMAL,
-            )
-        };
+        let started = env::current_exe()
+            .and_then(|program| Command::new(program).arg(settings::ARGUMENT).spawn());
+        if let Err(e) = started {
+            eprintln!("The settings window did not start: {e}");
+        }
     }
 
     fn data(&self, window: HWND) -> NOTIFYICONDATAW {
@@ -236,7 +247,7 @@ impl State {
     fn update_icon(&mut self, window: HWND, change: NOTIFY_ICON_MESSAGE) {
         let paused = self.shared.paused.load(Ordering::Relaxed);
         let size = unsafe { GetSystemMetrics(SM_CXSMICON) };
-        let icon = draw_icon(size, taskbar_is_light(), paused).icon();
+        let icon = draw_icon(size, theme::taskbar_is_light(), paused).icon();
         let mut data = self.data(window);
         data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
         data.uCallbackMessage = WM_ICON;
@@ -274,26 +285,8 @@ fn copy_text(text: &str, target: &mut [u16]) {
     }
 }
 
-fn taskbar_is_light() -> bool {
-    let mut value = 0u32;
-    let mut size = size_of::<u32>() as u32;
-    let path: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
-    let status = unsafe {
-        RegGetValueW(
-            HKEY_CURRENT_USER,
-            path,
-            w!("SystemUsesLightTheme"),
-            RRF_RT_REG_DWORD,
-            None,
-            Some((&raw mut value).cast()),
-            Some(&mut size),
-        )
-    };
-    status.is_ok() && value == 1
-}
-
 /// A touchpad outline with a bold bar on each active edge.
-fn draw_icon(size: i32, light: bool, paused: bool) -> Canvas {
+pub fn draw_icon(size: i32, light: bool, paused: bool) -> Canvas {
     let mut canvas = Canvas::new(size, size);
     let unit = size as f32 / 16.0;
     let rect = |x: f32, y: f32, w: f32, h: f32| Rect {
