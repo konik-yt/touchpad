@@ -5,6 +5,7 @@ mod cursor;
 mod gesture;
 mod keys;
 mod level;
+mod shortcut;
 mod touchpad;
 mod volume;
 
