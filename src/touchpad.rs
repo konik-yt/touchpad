@@ -1,0 +1,335 @@
+//! Reads finger positions from Precision Touchpads through Raw Input.
+
+use std::ffi::c_void;
+
+use windows::Win32::Devices::HumanInterfaceDevice::{
+    HIDP_CAPS, HIDP_STATUS_SUCCESS, HIDP_VALUE_CAPS, HidP_GetCaps, HidP_GetUsageValue,
+    HidP_GetUsages, HidP_GetValueCaps, HidP_Input, PHIDP_PREPARSED_DATA,
+};
+use windows::Win32::Foundation::{HANDLE, HWND};
+use windows::Win32::UI::Input::{
+    GetRawInputData, GetRawInputDeviceInfoW, GetRawInputDeviceList, HRAWINPUT, RAWINPUT,
+    RAWINPUTDEVICE, RAWINPUTDEVICELIST, RAWINPUTHEADER, RID_INPUT, RIDEV_INPUTSINK,
+    RIDI_PREPARSEDDATA, RIM_TYPEHID, RegisterRawInputDevices,
+};
+use windows::core::Result;
+
+use crate::gesture::Contact;
+
+const PAGE_GENERIC: u16 = 0x01;
+const X: u16 = 0x30;
+const Y: u16 = 0x31;
+
+const PAGE_DIGITIZER: u16 = 0x0D;
+const TOUCHPAD: u16 = 0x05;
+const TIP: u16 = 0x42;
+const CONFIDENCE: u16 = 0x47;
+const CONTACT_ID: u16 = 0x51;
+const CONTACT_COUNT: u16 = 0x54;
+
+/// Asks Windows to send touchpad reports to `window`, even in the background.
+pub fn register(window: HWND) -> Result<()> {
+    let device = RAWINPUTDEVICE {
+        usUsagePage: PAGE_DIGITIZER,
+        usUsage: TOUCHPAD,
+        dwFlags: RIDEV_INPUTSINK,
+        hwndTarget: window,
+    };
+    unsafe { RegisterRawInputDevices(&[device], size_of::<RAWINPUTDEVICE>() as u32) }
+}
+
+/// Every Precision Touchpad connected now.
+pub fn connected() -> Vec<Touchpad> {
+    let size = size_of::<RAWINPUTDEVICELIST>() as u32;
+    let mut count = 0;
+    unsafe { GetRawInputDeviceList(None, &mut count, size) };
+    let mut devices = vec![RAWINPUTDEVICELIST::default(); count as usize];
+    let found = unsafe { GetRawInputDeviceList(Some(devices.as_mut_ptr()), &mut count, size) };
+    // Windows returns u32::MAX if a device was added between the two calls.
+    devices.truncate(if found == u32::MAX { 0 } else { found as usize });
+    devices
+        .iter()
+        .filter(|d| d.dwType == RIM_TYPEHID)
+        .filter_map(|d| Touchpad::open(d.hDevice))
+        .collect()
+}
+
+/// Converts one axis from device units to millimetres.
+#[derive(Clone, Copy)]
+struct Axis {
+    min: f64,
+    mm_per_unit: f64,
+    length_mm: f64,
+}
+
+impl Axis {
+    fn new(caps: &HIDP_VALUE_CAPS) -> Option<Self> {
+        let mm = match caps.Units {
+            0x11 => 10.0, // centimetres
+            0x13 => 25.4, // inches
+            _ => return None,
+        };
+        // The exponent is a signed 4-bit number.
+        let exponent = match caps.UnitsExp & 0xF {
+            e @ 0..=7 => e as i32,
+            e => e as i32 - 16,
+        };
+        let physical = f64::from(caps.PhysicalMax - caps.PhysicalMin);
+        let logical = f64::from(caps.LogicalMax - caps.LogicalMin);
+        let length_mm = physical * 10f64.powi(exponent) * mm;
+        (length_mm > 0.0 && logical > 0.0).then_some(Self {
+            min: f64::from(caps.LogicalMin),
+            mm_per_unit: length_mm / logical,
+            length_mm,
+        })
+    }
+
+    fn mm(&self, value: u32) -> f64 {
+        (f64::from(value) - self.min) * self.mm_per_unit
+    }
+}
+
+pub struct Touchpad {
+    pub device: HANDLE,
+    /// Windows' parsed description of the report format.
+    format: Vec<u64>,
+    x: Axis,
+    y: Axis,
+    /// The HID collections that each describe one finger.
+    fingers: Vec<u16>,
+    frame: Frame,
+}
+
+impl Touchpad {
+    /// Returns `None` if the device is not a Precision Touchpad.
+    pub fn open(device: HANDLE) -> Option<Self> {
+        let mut size = 0;
+        unsafe { GetRawInputDeviceInfoW(Some(device), RIDI_PREPARSEDDATA, None, &mut size) };
+        if size == 0 {
+            return None;
+        }
+        let mut format = vec![0u64; (size as usize).div_ceil(8)];
+        let data = Some(format.as_mut_ptr().cast::<c_void>());
+        let read =
+            unsafe { GetRawInputDeviceInfoW(Some(device), RIDI_PREPARSEDDATA, data, &mut size) };
+        if read == u32::MAX {
+            return None;
+        }
+        let parsed = PHIDP_PREPARSED_DATA(format.as_ptr() as isize);
+
+        let mut caps = HIDP_CAPS::default();
+        if unsafe { HidP_GetCaps(parsed, &mut caps) } != HIDP_STATUS_SUCCESS
+            || (caps.UsagePage, caps.Usage) != (PAGE_DIGITIZER, TOUCHPAD)
+        {
+            return None;
+        }
+        let mut count = caps.NumberInputValueCaps;
+        let mut values = vec![HIDP_VALUE_CAPS::default(); count as usize];
+        let status =
+            unsafe { HidP_GetValueCaps(HidP_Input, values.as_mut_ptr(), &mut count, parsed) };
+        if status != HIDP_STATUS_SUCCESS {
+            return None;
+        }
+        values.truncate(count as usize);
+
+        let is = |v: &HIDP_VALUE_CAPS, page, usage| {
+            v.UsagePage == page && unsafe { v.Anonymous.NotRange.Usage } == usage
+        };
+        let axis = |usage| {
+            let caps = values.iter().find(|v| is(v, PAGE_GENERIC, usage))?;
+            Axis::new(caps)
+        };
+        let fingers = values
+            .iter()
+            .filter(|v| is(v, PAGE_DIGITIZER, CONTACT_ID))
+            .map(|v| v.LinkCollection)
+            .collect();
+        Some(Self {
+            device,
+            x: axis(X)?,
+            y: axis(Y)?,
+            fingers,
+            format,
+            frame: Frame::default(),
+        })
+    }
+
+    pub fn width(&self) -> f64 {
+        self.x.length_mm
+    }
+
+    pub fn height(&self) -> f64 {
+        self.y.length_mm
+    }
+
+    /// Returns the fingers on the pad once a full set has arrived. Some
+    /// touchpads split one set over several reports.
+    pub fn read(&mut self, report: &mut [u8]) -> Option<Vec<Contact>> {
+        let count = self.value(PAGE_DIGITIZER, 0, CONTACT_COUNT, report)?;
+        self.frame.begin(count as usize);
+        for i in 0..self.fingers.len() {
+            if self.frame.missing == 0 {
+                break;
+            }
+            let contact = self.finger(self.fingers[i], report);
+            self.frame.add(contact);
+        }
+        self.frame.take()
+    }
+
+    /// Returns `None` for a finger that just lifted and for a resting palm.
+    fn finger(&self, link: u16, report: &mut [u8]) -> Option<Contact> {
+        let mut pressed = [0u16; 8];
+        let mut count = pressed.len() as u32;
+        let status = unsafe {
+            HidP_GetUsages(
+                HidP_Input,
+                PAGE_DIGITIZER,
+                Some(link),
+                pressed.as_mut_ptr(),
+                &mut count,
+                self.parsed(),
+                report,
+            )
+        };
+        if status != HIDP_STATUS_SUCCESS {
+            return None;
+        }
+        let pressed = &pressed[..count as usize];
+        if !pressed.contains(&TIP) || !pressed.contains(&CONFIDENCE) {
+            return None;
+        }
+        Some(Contact {
+            id: self.value(PAGE_DIGITIZER, link, CONTACT_ID, report)?,
+            x: self.x.mm(self.value(PAGE_GENERIC, link, X, report)?),
+            y: self.y.mm(self.value(PAGE_GENERIC, link, Y, report)?),
+        })
+    }
+
+    fn value(&self, page: u16, link: u16, usage: u16, report: &[u8]) -> Option<u32> {
+        let mut value = 0;
+        let status = unsafe {
+            HidP_GetUsageValue(
+                HidP_Input,
+                page,
+                Some(link),
+                usage,
+                &mut value,
+                self.parsed(),
+                report,
+            )
+        };
+        (status == HIDP_STATUS_SUCCESS).then_some(value)
+    }
+
+    fn parsed(&self) -> PHIDP_PREPARSED_DATA {
+        PHIDP_PREPARSED_DATA(self.format.as_ptr() as isize)
+    }
+}
+
+/// Collects one set of fingers from one or more reports.
+#[derive(Default)]
+struct Frame {
+    missing: usize,
+    contacts: Vec<Contact>,
+}
+
+impl Frame {
+    /// Only the first report of a set has a count above zero.
+    fn begin(&mut self, count: usize) {
+        if count > 0 {
+            self.missing = count;
+            self.contacts.clear();
+        }
+    }
+
+    fn add(&mut self, contact: Option<Contact>) {
+        self.missing -= 1;
+        self.contacts.extend(contact);
+    }
+
+    fn take(&mut self) -> Option<Vec<Contact>> {
+        (self.missing == 0).then(|| std::mem::take(&mut self.contacts))
+    }
+}
+
+/// The device and reports carried by one `WM_INPUT` message.
+pub struct Input {
+    pub device: HANDLE,
+    report_size: usize,
+    reports: Vec<u8>,
+}
+
+impl Input {
+    pub fn read(handle: HRAWINPUT) -> Option<Self> {
+        let header = size_of::<RAWINPUTHEADER>() as u32;
+        let mut size = 0;
+        unsafe { GetRawInputData(handle, RID_INPUT, None, &mut size, header) };
+        // RAWINPUT needs 8-byte alignment.
+        let mut buffer = vec![0u64; (size as usize).max(size_of::<RAWINPUT>()).div_ceil(8)];
+        let data = Some(buffer.as_mut_ptr().cast::<c_void>());
+        let read = unsafe { GetRawInputData(handle, RID_INPUT, data, &mut size, header) };
+        if read == 0 || read == u32::MAX {
+            return None;
+        }
+        unsafe {
+            let raw = buffer.as_ptr().cast::<RAWINPUT>();
+            if (*raw).header.dwType != RIM_TYPEHID.0 {
+                return None;
+            }
+            let hid = &raw const (*raw).data.hid;
+            let report_size = (*hid).dwSizeHid as usize;
+            let length = report_size * (*hid).dwCount as usize;
+            let bytes = (&raw const (*hid).bRawData).cast::<u8>();
+            let available = buffer
+                .as_ptr()
+                .cast::<u8>()
+                .add(size as usize)
+                .offset_from(bytes);
+            if report_size == 0 || length as isize > available {
+                return None;
+            }
+            Some(Self {
+                device: (*raw).header.hDevice,
+                report_size,
+                reports: std::slice::from_raw_parts(bytes, length).to_vec(),
+            })
+        }
+    }
+
+    pub fn reports(&mut self) -> impl Iterator<Item = &mut [u8]> {
+        self.reports.chunks_exact_mut(self.report_size)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn axis_converts_to_millimetres() {
+        // The values this laptop's touchpad reports: 11.7 cm over 3735 units.
+        let caps = HIDP_VALUE_CAPS {
+            Units: 0x11,
+            UnitsExp: 13,
+            LogicalMax: 3735,
+            PhysicalMax: 11700,
+            ..Default::default()
+        };
+        let axis = Axis::new(&caps).unwrap();
+        assert!((axis.length_mm - 117.0).abs() < 1e-9);
+        assert!((axis.mm(3735) - 117.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_set_split_over_two_reports_arrives_whole() {
+        let contact = |id| Some(Contact { id, x: 0.0, y: 0.0 });
+        let mut frame = Frame::default();
+        frame.begin(2);
+        frame.add(contact(1));
+        assert_eq!(frame.take(), None);
+        frame.begin(0);
+        frame.add(contact(2));
+        assert_eq!(frame.take().unwrap().len(), 2);
+    }
+}
