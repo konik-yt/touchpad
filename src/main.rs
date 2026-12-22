@@ -5,6 +5,7 @@ mod config;
 mod cursor;
 mod display;
 mod external;
+mod foreground;
 mod gesture;
 mod keys;
 mod level;
