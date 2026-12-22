@@ -2,26 +2,30 @@
 
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{ERROR_NOT_SUPPORTED, HWND, LPARAM, WPARAM};
 use windows::Win32::UI::Input::HRAWINPUT;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DispatchMessageW, GetMessageW, HWND_MESSAGE, KillTimer, MSG, SetTimer,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WM_INPUT, WM_TIMER,
+    CreateWindowExW, DispatchMessageW, GetMessageW, HWND_MESSAGE, KillTimer, MSG, PostMessageW,
+    SetTimer, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_INPUT, WM_TIMER,
 };
-use windows::core::{Result, w};
+use windows::core::{Error, Result, w};
 
 use crate::actions::Actions;
 use crate::config::{Action, Config, ConfigFile, EdgeSettings};
 use crate::cursor::Freeze;
 use crate::foreground;
 use crate::gesture::{Edge, Event, Recognizer, Strips};
+use crate::startup;
 use crate::touchpad::{self, Input, Touchpad};
+use crate::tray::Tray;
 
 /// The cursor unfreezes if no touch report arrives for this long.
 const SILENCE: Duration = Duration::from_millis(500);
+/// Sent by the tray when the user chooses Quit.
+const WM_QUIT_APP: u32 = WM_APP;
 const WATCHDOG: usize = 1;
 const WATCHDOG_MS: u32 = 100;
 
@@ -53,6 +57,7 @@ struct App {
     config: Config,
     file: Option<ConfigFile>,
     actions: Actions,
+    tray: Tray,
     /// Whether the touch in progress began in a program where gestures are off.
     disabled_here: bool,
     freeze: Option<Freeze>,
@@ -67,8 +72,10 @@ pub fn run() -> Result<()> {
         .map(|touchpad| Pad::new(touchpad, strips(&config)))
         .collect();
     if pads.is_empty() {
-        eprintln!("This laptop has no Precision Touchpad, so edge gestures cannot work.");
-        return Ok(());
+        return Err(Error::new(
+            ERROR_NOT_SUPPORTED.to_hresult(),
+            "This laptop has no Precision Touchpad, so edge gestures cannot work.",
+        ));
     }
     for Pad { touchpad, .. } in &pads {
         println!(
@@ -97,14 +104,24 @@ pub fn run() -> Result<()> {
     };
     touchpad::register(window)?;
 
+    let file = ConfigFile::open();
+    let settings = file.as_ref().ok().map(|f| f.path().to_path_buf());
+    let address = window.0 as isize;
+    let tray = Tray::spawn(settings, move || {
+        let window = HWND(address as _);
+        let _ = unsafe { PostMessageW(Some(window), WM_QUIT_APP, WPARAM(0), LPARAM(0)) };
+    });
+    if let Err(e) = &file {
+        tray.notify(&format!("The settings file could not be opened: {e}"));
+    }
+
     let mut app = App {
         window,
         pads,
         config,
-        file: ConfigFile::open()
-            .inspect_err(|e| eprintln!("Using the default settings, because the file failed: {e}"))
-            .ok(),
+        file: file.ok(),
         actions: Actions::new(),
+        tray,
         disabled_here: false,
         freeze: None,
         last_report: Instant::now(),
@@ -114,13 +131,14 @@ pub fn run() -> Result<()> {
         println!("Settings: {}", file.path().display());
     }
     app.reload_settings();
-    println!("Slide one finger along the left, right or bottom edge. Press Ctrl+C to quit.");
+    println!("Slide one finger along the left, right or bottom edge. Quit from the tray icon.");
 
     let mut message = MSG::default();
     while unsafe { GetMessageW(&mut message, None, 0, 0) }.0 > 0 {
         match message.message {
             WM_INPUT => app.on_input(HRAWINPUT(message.lParam.0 as _)),
             WM_TIMER if message.wParam.0 == WATCHDOG => app.on_watchdog(),
+            WM_QUIT_APP => break,
             _ => {}
         }
         unsafe { DispatchMessageW(&message) };
@@ -145,7 +163,7 @@ impl App {
             if !contacts.is_empty() && self.pads[index].recognizer.is_idle() {
                 self.on_touch();
             }
-            let blocked = self.disabled_here || button_held();
+            let blocked = self.disabled_here || self.tray.is_paused() || button_held();
             let recognizer = &mut self.pads[index].recognizer;
             if let Some(event) = recognizer.update(&contacts, blocked) {
                 self.on_event(event, index, received);
@@ -169,13 +187,27 @@ impl App {
         match self.file.as_mut().and_then(ConfigFile::read_if_changed) {
             Some(Ok(config)) => {
                 self.config = config;
+                self.update_startup();
                 for pad in &mut self.pads {
                     pad.recognizer.set_strips(strips(&self.config));
                 }
                 println!("Settings loaded.");
             }
-            Some(Err(e)) => eprintln!("The settings file has a mistake. {e}"),
+            Some(Err(e)) => self
+                .tray
+                .notify(&format!("The settings file has a mistake. {e}")),
             None => {}
+        }
+    }
+
+    fn update_startup(&self) {
+        // A build made while developing must not register itself.
+        if cfg!(debug_assertions) {
+            return;
+        }
+        if let Err(e) = startup::set(self.config.start_with_windows) {
+            self.tray
+                .notify(&format!("Starting with Windows could not be changed: {e}"));
         }
     }
 

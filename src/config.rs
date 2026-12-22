@@ -16,6 +16,8 @@ const DEFAULT_FILE: &str = include_str!("default.toml");
 pub struct Config {
     pub brightness_screen: Screen,
     pub disabled_apps: Vec<String>,
+    pub level_bar: bool,
+    pub start_with_windows: bool,
     pub left: EdgeSettings,
     pub right: EdgeSettings,
     pub bottom: EdgeSettings,
@@ -95,6 +97,8 @@ impl Default for Config {
         Self {
             brightness_screen: Screen::Laptop,
             disabled_apps: Vec::new(),
+            level_bar: true,
+            start_with_windows: true,
             left: EdgeSettings::new(Action::Volume),
             right: EdgeSettings::new(Action::Brightness),
             bottom: EdgeSettings::new(Action::VideoSeek),

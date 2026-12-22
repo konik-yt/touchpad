@@ -3,9 +3,10 @@
 use std::time::Instant;
 
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    VIRTUAL_KEY, VK_LEFT, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PREV_TRACK, VK_RIGHT,
+    VIRTUAL_KEY, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PREV_TRACK,
 };
 
+use crate::bar::{Bar, Source};
 use crate::brightness::Brightness;
 use crate::config::{Action, Config, Screen};
 use crate::display;
@@ -13,12 +14,13 @@ use crate::external::External;
 use crate::gesture::Edge;
 use crate::keys;
 use crate::level::Slider;
+use crate::media::Media;
 use crate::volume::Volume;
 
 /// How far the finger moves for each key press or wheel notch.
-const STEP_MM: f64 = 8.0;
+pub const STEP_MM: f64 = 8.0;
 
-/// The part of an edge that covers 0 to 100%. A finger cannot use the full
+/// The part of an edge that covers 0 to 100%, or a whole video. A finger cannot use the full
 /// length, because it has to start and stop on the pad.
 const FULL_SLIDE: f64 = 0.85;
 
@@ -26,6 +28,8 @@ pub struct Actions {
     volume: Slider,
     laptop: Slider,
     external: Slider,
+    media: Media,
+    bar: Bar,
     slide: Option<Slide>,
 }
 
@@ -41,6 +45,7 @@ struct Slide {
 enum Kind {
     Volume,
     Brightness { laptop: bool, external: bool },
+    Video,
     Keys { keys: KeyPair, steps: Steps },
     Track { steps: Steps, done: bool },
     Scroll { horizontal: bool, steps: Steps },
@@ -63,25 +68,40 @@ impl KeyPair {
 
 impl Actions {
     pub fn new() -> Self {
+        let bar = Bar::spawn();
+        let show = |source| move |level| bar.level(source, level);
         Self {
-            volume: Slider::spawn("volume", Volume::open),
-            laptop: Slider::spawn("brightness", Brightness::open),
-            external: Slider::spawn("external brightness", External::open),
+            volume: Slider::spawn("volume", Volume::open, show(Source::Volume)),
+            laptop: Slider::spawn("brightness", Brightness::open, show(Source::Laptop)),
+            external: Slider::spawn(
+                "external brightness",
+                External::open,
+                show(Source::External),
+            ),
+            media: Media::spawn(move |position, length| bar.time(position, length)),
+            bar,
             slide: None,
         }
     }
 
     pub fn begin(&mut self, edge: Edge, edge_mm: f64, config: &Config) {
         let settings = config.edge(edge);
+        let show = |source| self.bar.begin(edge, config.level_bar.then_some(source));
         let steps = Steps::new(STEP_MM);
         let kind = match settings.action {
             Action::Volume => {
+                show(Source::Volume);
                 self.volume.begin();
                 Kind::Volume
             }
             Action::Brightness => {
                 let (laptop, external) =
                     screens(config.brightness_screen, display::laptop_screen_is_on());
+                show(if laptop {
+                    Source::Laptop
+                } else {
+                    Source::External
+                });
                 if laptop {
                     self.laptop.begin();
                 }
@@ -90,13 +110,11 @@ impl Actions {
                 }
                 Kind::Brightness { laptop, external }
             }
-            Action::VideoSeek => Kind::Keys {
-                keys: KeyPair {
-                    forward: vec![VK_RIGHT],
-                    back: vec![VK_LEFT],
-                },
-                steps,
-            },
+            Action::VideoSeek => {
+                show(Source::Video);
+                self.media.begin(edge_mm * FULL_SLIDE);
+                Kind::Video
+            }
             Action::Shortcuts => {
                 let (Some(forward), Some(back)) = (&settings.forward, &settings.back) else {
                     return;
@@ -140,6 +158,7 @@ impl Actions {
                     self.external.add(level, received);
                 }
             }
+            Kind::Video => self.media.add(mm),
             Kind::Keys { keys, steps } => keys.press(steps.take(mm)),
             Kind::Track { steps, done } => {
                 let steps = steps.take(mm);
@@ -168,7 +187,13 @@ impl Actions {
     }
 
     pub fn end(&mut self) {
-        self.slide = None;
+        let slide = self.slide.take();
+        if matches!(
+            slide.map(|s| s.kind),
+            Some(Kind::Volume | Kind::Brightness { .. } | Kind::Video)
+        ) {
+            self.bar.end();
+        }
     }
 }
 
@@ -181,20 +206,20 @@ fn screens(choice: Screen, laptop_on: bool) -> (bool, bool) {
 }
 
 /// Turns movement into whole steps and carries the remainder over.
-struct Steps {
+pub struct Steps {
     size_mm: f64,
     remainder: f64,
 }
 
 impl Steps {
-    fn new(size_mm: f64) -> Self {
+    pub fn new(size_mm: f64) -> Self {
         Self {
             size_mm,
             remainder: 0.0,
         }
     }
 
-    fn take(&mut self, mm: f64) -> i32 {
+    pub fn take(&mut self, mm: f64) -> i32 {
         self.remainder += mm;
         let steps = (self.remainder / self.size_mm).trunc();
         self.remainder -= steps * self.size_mm;
@@ -254,11 +279,6 @@ mod tests {
             }
             assert_eq!(events, expected, "{action} {movements:?}");
         };
-        check(
-            "video-seek",
-            &[5.0, 5.0, -20.0],
-            &["+27", "-27", "+25", "-25", "+25", "-25"],
-        );
         check("shortcuts", &[9.0], &["+11", "+09", "-09", "-11"]);
         check(
             "shortcuts",

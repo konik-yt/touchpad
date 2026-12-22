@@ -30,10 +30,11 @@ impl Slider {
     pub fn spawn<L: Level>(
         name: &'static str,
         open: impl Fn() -> Result<L> + Send + 'static,
+        show: impl Fn(f64) + Send + 'static,
     ) -> Self {
         let shared = Arc::new((Mutex::new(Pending::default()), Condvar::new()));
         let worker = shared.clone();
-        thread::spawn(move || run(name, open, &worker));
+        thread::spawn(move || run(name, open, show, &worker));
         Self { shared }
     }
 
@@ -51,7 +52,12 @@ impl Slider {
     }
 }
 
-fn run<L: Level>(name: &str, open: impl Fn() -> Result<L>, shared: &(Mutex<Pending>, Condvar)) {
+fn run<L: Level>(
+    name: &str,
+    open: impl Fn() -> Result<L>,
+    show: impl Fn(f64),
+    shared: &(Mutex<Pending>, Condvar),
+) {
     // Opening the device now makes the first slide faster. A failure here is
     // not reported, because the next slide tries again.
     let mut current = open().ok().map(|device| (device, 0.0));
@@ -83,6 +89,7 @@ fn run<L: Level>(name: &str, open: impl Fn() -> Result<L>, shared: &(Mutex<Pendi
             Ok(false) => {}
             Err(e) => eprintln!("{name} failed: {e}"),
         }
+        show(*level);
     }
 }
 

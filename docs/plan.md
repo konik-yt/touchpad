@@ -1,6 +1,6 @@
 # Touchpad edge gestures: plan
 
-Status: approved. Stage 1 is done. Stage 2 is in progress.
+Status: approved. Stages 1 and 2 are done. Stage 3 is in progress.
 
 ## What it does
 
@@ -10,7 +10,7 @@ A Windows tray app, written in Rust. Sliding one finger along an edge of the tou
 | --- | --- | --- |
 | Right | Brightness of the laptop screen | Up raises it |
 | Left | Volume | Up raises it |
-| Bottom | Video seek, using the arrow keys | Right goes forward |
+| Bottom | Video position, scaled to the length of the video | Right goes forward |
 
 It supports Windows 10 and 11 laptops with a Precision Touchpad. On any other touchpad it says the touchpad is not supported.
 
@@ -24,8 +24,10 @@ It supports Windows 10 and 11 laptops with a Precision Touchpad. On any other to
 6. The freeze ends by itself if touch data stops arriving, so a fault cannot leave the cursor stuck.
 7. Volume and brightness change from their current level. A full-length slide covers 0 to 100% at default sensitivity.
 8. Raising the volume while muted also unmutes it.
-9. Video seek sends one arrow key press per 8 mm to the active window.
-10. Previous or next track fires once per slide.
+9. Video seek moves from the current position. A full-length slide covers the whole video at default sensitivity. The player jumps at most every 100 ms during a slide.
+10. If several players are open, video seek controls the one that is playing. If none is playing, it controls the one Windows shows in its media popup.
+11. If no player shares its length with Windows, video seek sends one arrow key press per 8 mm to the active window. In a browser with no player, the video is still loading, so the slide waits for it and sends no keys.
+12. Previous or next track fires once per slide.
 
 ## Settings
 
@@ -116,6 +118,9 @@ Done when the downloaded `.exe` runs on this laptop and the speed limits pass ag
 ## Known limits
 
 - Gestures may not work while an app running as administrator is in front.
+- Long videos move in big jumps. On this touchpad, 1 mm covers about 25 seconds of a 42 minute video. A lower sensitivity gives finer control.
+- A player that does not share its length, such as a live stream, gets arrow keys only if no other player is open. Otherwise the slide moves the other player.
+- Browsers may not share muted or very short videos with Windows. Video seek does nothing for those.
 - Arrow keys do something else when a video is not focused, such as moving a text cursor.
 - The level bar may not appear over games in exclusive fullscreen.
 - Windows may show an unknown publisher warning, because the `.exe` is not signed.
