@@ -1,3 +1,4 @@
+mod brightness;
 mod gesture;
 mod level;
 mod volume;
