@@ -14,8 +14,10 @@ use windows::core::Result;
 
 use crate::brightness::Brightness;
 use crate::cursor::Freeze;
+use crate::external::External;
 use crate::level::Level;
 use crate::volume::Volume;
+use crate::{display, foreground};
 
 const CHANGES: usize = 100;
 
@@ -23,6 +25,12 @@ pub fn run() -> Result<()> {
     println!("Changing each level by 1% and back, {CHANGES} times.");
     measure("volume", 10.0, Volume::open()?)?;
     measure("brightness", 30.0, Brightness::open()?)?;
+    match External::open() {
+        Ok(monitors) => measure_external(monitors)?,
+        Err(e) => println!("external monitor: not available ({e})"),
+    }
+    time_check("laptop screen on", display::laptop_screen_is_on);
+    time_check("program in front", foreground::program);
     check_freeze()
 }
 
@@ -52,6 +60,47 @@ fn measure(name: &str, limit_ms: f64, mut device: impl Level) -> Result<()> {
     Ok(())
 }
 
+/// Times the calls separately, because reading a monitor back is slow.
+fn measure_external(mut monitors: External) -> Result<()> {
+    let ms = |begin: Instant| begin.elapsed().as_secs_f64() * 1000.0;
+    let begin = Instant::now();
+    let start = monitors.get()?;
+    let read = ms(begin);
+    let other = if start > 0.5 {
+        start - 0.05
+    } else {
+        start + 0.05
+    };
+    let begin = Instant::now();
+    let changed = monitors.set(other);
+    let write = ms(begin);
+    let seen = changed.and_then(|()| monitors.get());
+    monitors.set(start)?;
+    println!(
+        "external monitor: read {read:.0} ms, change {write:.0} ms, level {}",
+        if (seen? - other).abs() < 0.011 {
+            "changes"
+        } else {
+            "DOES NOT CHANGE"
+        }
+    );
+    Ok(())
+}
+
+fn time_check<T: std::fmt::Debug>(name: &str, check: impl Fn() -> T) {
+    let mut slowest = Duration::ZERO;
+    for _ in 0..CHANGES {
+        let begin = Instant::now();
+        check();
+        slowest = slowest.max(begin.elapsed());
+    }
+    println!(
+        "{name}: {:?} (slowest check {:.2} ms)",
+        check(),
+        slowest.as_secs_f64() * 1000.0
+    );
+}
+
 /// Returns milliseconds, or infinity if the level never changed.
 fn time_change(device: &mut impl Level, target: f64) -> Result<f64> {
     let begin = Instant::now();
@@ -70,15 +119,21 @@ fn check_freeze() -> Result<()> {
     let begin = Instant::now();
     let freeze = Freeze::start()?;
     let install = begin.elapsed();
-    nudge(40);
-    let frozen = cursor()?;
+    // Every move goes the same way, so any that slip through add up.
+    let mut slipped = 0;
+    let mut frozen = start;
+    for _ in 0..CHANGES {
+        nudge(2);
+        let now = cursor()?;
+        slipped += usize::from(now != frozen);
+        frozen = now;
+    }
     drop(freeze);
     nudge(40);
     let free = cursor()?;
     nudge(-40);
     println!(
-        "cursor: {} during a freeze, {} after it (starting a freeze took {:.2} ms)",
-        if frozen == start { "still" } else { "MOVED" },
+        "cursor: {slipped} of {CHANGES} moves slipped through a freeze, and it {} after it (starting a freeze took {:.2} ms)",
         if free != frozen { "moves" } else { "STUCK" },
         install.as_secs_f64() * 1000.0
     );
@@ -106,7 +161,7 @@ fn nudge(dx: i32) {
     // The hook runs only while this thread handles messages.
     let begin = Instant::now();
     let mut message = MSG::default();
-    while begin.elapsed() < Duration::from_millis(100) {
+    while begin.elapsed() < Duration::from_millis(10) {
         while unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
             unsafe { DispatchMessageW(&message) };
         }

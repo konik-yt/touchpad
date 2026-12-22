@@ -1,10 +1,16 @@
+mod actions;
 mod app;
 mod bench;
 mod brightness;
+mod config;
 mod cursor;
+mod display;
+mod external;
+mod foreground;
 mod gesture;
 mod keys;
 mod level;
+mod shortcut;
 mod touchpad;
 mod volume;
 

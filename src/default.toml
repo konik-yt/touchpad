@@ -1,0 +1,39 @@
+# Settings for touchpad edge gestures.
+# Save this file and the next touch uses the new settings.
+
+# Which screen the brightness action changes: "laptop", "external" or "both".
+brightness_screen = "laptop"
+
+# Programs where gestures are off while they are in front.
+# Example: disabled_apps = ["game.exe", "photoshop.exe"]
+disabled_apps = []
+
+# Each edge takes these settings:
+#
+# action       "volume", "brightness", "video-seek", "track", "scroll", "zoom",
+#              "shortcuts" or "off"
+# sensitivity  1.0 is normal and 2.0 is twice as fast (0.1 to 10)
+# width_mm     How wide the strip is (1 to 30)
+# reversed     true swaps the direction
+#
+# "shortcuts" also needs the keys to press, for example:
+# forward = "Ctrl+Tab"         Sliding up or right
+# back = "Ctrl+Shift+Tab"      Sliding down or left
+
+[left]
+action = "volume"
+sensitivity = 1.0
+width_mm = 8.0
+reversed = false
+
+[right]
+action = "brightness"
+sensitivity = 1.0
+width_mm = 8.0
+reversed = false
+
+[bottom]
+action = "video-seek"
+sensitivity = 1.0
+width_mm = 8.0
+reversed = false
