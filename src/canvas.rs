@@ -18,6 +18,22 @@ pub struct Rect {
     pub h: f32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Align {
+    Left,
+    Center,
+    Right,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Style {
+    pub font: PCWSTR,
+    pub size: f32,
+    pub align: Align,
+    /// Whether long text continues on the next line instead of being cut.
+    pub wrap: bool,
+}
+
 /// Colours are 0xAARRGGBB. Drawing errors are ignored, because the worst
 /// result is a missing shape.
 pub struct Canvas {
@@ -85,23 +101,36 @@ impl Canvas {
         }
     }
 
-    /// Draws one line of text in the middle of `rect`.
-    pub fn text(&mut self, text: &str, font: PCWSTR, size: f32, rect: Rect, color: u32) {
+    /// Wrapped text starts at the top of `rect`. Other text is centred vertically.
+    pub fn text(&mut self, text: &str, style: Style, rect: Rect, color: u32) {
         let text = HSTRING::from(text);
+        // GDI+ leaves this much space on both sides of the text.
+        let padding = style.size / 6.0;
         let area = RectF {
-            X: rect.x,
+            X: rect.x - padding,
             Y: rect.y,
-            Width: rect.w,
+            Width: rect.w + 2.0 * padding,
             Height: rect.h,
         };
         let (mut family, mut face, mut format) = (null_mut(), null_mut(), null_mut());
         let mut brush: *mut GpSolidFill = null_mut();
+        let align = match style.align {
+            Align::Left => StringAlignmentNear,
+            Align::Center => StringAlignmentCenter,
+            Align::Right => StringAlignmentFar,
+        };
+        let (flags, line_align) = if style.wrap {
+            (0, StringAlignmentNear)
+        } else {
+            (StringFormatFlagsNoWrap.0, StringAlignmentCenter)
+        };
         unsafe {
-            GdipCreateFontFamilyFromName(font, null_mut(), &mut family);
-            GdipCreateFont(family, size, 0, UnitPixel, &mut face);
-            GdipCreateStringFormat(StringFormatFlagsNoWrap.0, 0, &mut format);
-            GdipSetStringFormatAlign(format, StringAlignmentCenter);
-            GdipSetStringFormatLineAlign(format, StringAlignmentCenter);
+            GdipCreateFontFamilyFromName(style.font, null_mut(), &mut family);
+            GdipCreateFont(family, style.size, 0, UnitPixel, &mut face);
+            GdipCreateStringFormat(flags, 0, &mut format);
+            GdipSetStringFormatAlign(format, align);
+            GdipSetStringFormatLineAlign(format, line_align);
+            GdipSetStringFormatTrimming(format, StringTrimmingEllipsisCharacter);
             GdipCreateSolidFill(color, &mut brush);
             GdipDrawString(self.graphics, &text, -1, face, &area, format, brush.cast());
             GdipDeleteBrush(brush.cast());

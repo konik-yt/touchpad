@@ -14,7 +14,7 @@ use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Result, w};
 
-use crate::canvas::{Canvas, Rect};
+use crate::canvas::{Align, Canvas, Rect, Style};
 use crate::gesture::Edge;
 
 /// How long the bar stays after the finger lifts.
@@ -324,17 +324,17 @@ fn draw(edge: Edge, source: Source, value: usize, scale: f32) -> Canvas {
         Source::Laptop | Source::External => "\u{E706}",
         Source::Video => "\u{E768}",
     };
-    let text = w!("Segoe UI");
-    let icons = w!("Segoe MDL2 Assets");
-    canvas.text(
-        &label,
-        text,
-        // An hour or more in digits is wider than a percentage.
-        if video && vertical { 11.0 } else { 13.0 } * scale,
-        number,
-        FOREGROUND,
-    );
-    canvas.text(glyph, icons, 18.0 * scale, icon, FOREGROUND);
+    let style = |font, size: f32| Style {
+        font,
+        size: size * scale,
+        align: Align::Center,
+        wrap: false,
+    };
+    // An hour or more in digits is wider than a percentage.
+    let size = if video && vertical { 11.0 } else { 13.0 };
+    canvas.text(&label, style(w!("Segoe UI"), size), number, FOREGROUND);
+    let icons = style(w!("Segoe MDL2 Assets"), 18.0);
+    canvas.text(glyph, icons, icon, FOREGROUND);
     canvas
 }
 
