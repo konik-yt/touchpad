@@ -11,6 +11,9 @@ disabled_apps = []
 # Shows a bar on the screen while the volume or brightness changes.
 level_bar = true
 
+# Starts the app when you sign in to Windows.
+start_with_windows = true
+
 # Each edge takes these settings:
 #
 # action       "volume", "brightness", "video-seek", "track", "scroll", "zoom",
