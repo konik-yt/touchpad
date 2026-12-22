@@ -1,3 +1,4 @@
+mod app;
 mod brightness;
 mod cursor;
 mod gesture;
@@ -6,6 +7,6 @@ mod level;
 mod touchpad;
 mod volume;
 
-fn main() {
-    println!("Hello, world!");
+fn main() -> windows::core::Result<()> {
+    app::run()
 }
