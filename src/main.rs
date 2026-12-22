@@ -16,8 +16,10 @@ mod gesture;
 mod keys;
 mod level;
 mod media;
+mod settings;
 mod shortcut;
 mod startup;
+mod theme;
 mod touchpad;
 mod tray;
 mod volume;
@@ -40,6 +42,12 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("bench") {
         if let Err(e) = bench::run() {
             eprintln!("The bench stopped: {e}");
+        }
+        return;
+    }
+    if std::env::args().nth(1).as_deref() == Some(settings::ARGUMENT) {
+        if let Err(e) = settings::run() {
+            tell(&format!("The settings window could not open: {e}"));
         }
         return;
     }

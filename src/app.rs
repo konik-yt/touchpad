@@ -20,12 +20,14 @@ use crate::foreground;
 use crate::gesture::{Edge, Event, Recognizer, Strips};
 use crate::startup;
 use crate::touchpad::{self, Input, Touchpad};
-use crate::tray::Tray;
+use crate::tray::{Request, Tray};
 
 /// The cursor unfreezes if no touch report arrives for this long.
 const SILENCE: Duration = Duration::from_millis(500);
 /// Sent by the tray when the user chooses Quit.
 const WM_QUIT_APP: u32 = WM_APP;
+/// Sent by the tray when the settings window saved a change.
+const WM_RELOAD: u32 = WM_APP + 1;
 const WATCHDOG: usize = 1;
 const WATCHDOG_MS: u32 = 100;
 
@@ -105,11 +107,14 @@ pub fn run() -> Result<()> {
     touchpad::register(window)?;
 
     let file = ConfigFile::open();
-    let settings = file.as_ref().ok().map(|f| f.path().to_path_buf());
     let address = window.0 as isize;
-    let tray = Tray::spawn(settings, move || {
+    let tray = Tray::spawn(move |request| {
         let window = HWND(address as _);
-        let _ = unsafe { PostMessageW(Some(window), WM_QUIT_APP, WPARAM(0), LPARAM(0)) };
+        let message = match request {
+            Request::Quit => WM_QUIT_APP,
+            Request::ReloadSettings => WM_RELOAD,
+        };
+        let _ = unsafe { PostMessageW(Some(window), message, WPARAM(0), LPARAM(0)) };
     });
     if let Err(e) = &file {
         tray.notify(&format!("The settings file could not be opened: {e}"));
@@ -138,6 +143,7 @@ pub fn run() -> Result<()> {
         match message.message {
             WM_INPUT => app.on_input(HRAWINPUT(message.lParam.0 as _)),
             WM_TIMER if message.wParam.0 == WATCHDOG => app.on_watchdog(),
+            WM_RELOAD => app.reload_settings(),
             WM_QUIT_APP => break,
             _ => {}
         }
