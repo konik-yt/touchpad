@@ -8,6 +8,9 @@ brightness_screen = "laptop"
 # Example: disabled_apps = ["game.exe", "photoshop.exe"]
 disabled_apps = []
 
+# Shows a bar on the screen while the volume or brightness changes.
+level_bar = true
+
 # Each edge takes these settings:
 #
 # action       "volume", "brightness", "video-seek", "track", "scroll", "zoom",
