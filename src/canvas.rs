@@ -2,13 +2,25 @@
 
 use std::ptr::null_mut;
 use std::sync::Once;
+use std::sync::atomic::{AtomicPtr, Ordering};
 
+use windows::Win32::Foundation::{COLORREF, HWND, POINT, SIZE};
+use windows::Win32::Graphics::Gdi::{
+    AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, CreateCompatibleDC,
+    CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, SelectObject,
+};
 use windows::Win32::Graphics::GdiPlus::*;
-use windows::Win32::UI::WindowsAndMessaging::HICON;
-use windows::core::{HSTRING, PCWSTR};
+use windows::Win32::UI::WindowsAndMessaging::{HICON, ULW_ALPHA, UpdateLayeredWindow};
+use windows::core::{HSTRING, PCWSTR, Result};
 
 /// 32-bit colour with the alpha already multiplied in, as Windows expects.
 const PIXEL_FORMAT: i32 = 0xE200B;
+
+/// The fonts from `add_font`.
+static FONTS: AtomicPtr<GpFontCollection> = AtomicPtr::new(null_mut());
+
+/// Pixels from the left and from the top.
+pub type Point = (f32, f32);
 
 #[derive(Debug, Clone, Copy)]
 pub struct Rect {
@@ -79,6 +91,64 @@ impl Canvas {
         std::hint::black_box(&self.pixels)
     }
 
+    pub fn pixels_mut(&mut self) -> &mut [u32] {
+        unsafe { GdipFlush(self.graphics, FlushIntentionSync) };
+        std::hint::black_box(&mut self.pixels)
+    }
+
+    /// Fills a shape with straight sides.
+    pub fn polygon(&mut self, points: &[Point], color: u32) {
+        let mut brush: *mut GpSolidFill = null_mut();
+        unsafe {
+            GdipCreateSolidFill(color, &mut brush);
+            self.fill_polygon(points, brush.cast());
+        }
+    }
+
+    /// Fills a shape with colours that change from one point to the other.
+    pub fn gradient(&mut self, points: &[Point], across: [Point; 2], from: u32, to: u32) {
+        let [a, b] = across.map(point);
+        let mut brush = null_mut();
+        unsafe {
+            GdipCreateLineBrush(&a, &b, from, to, WrapModeTileFlipXY, &mut brush);
+            self.fill_polygon(points, brush.cast());
+        }
+    }
+
+    unsafe fn fill_polygon(&mut self, points: &[Point], brush: *mut GpBrush) {
+        let points: Vec<_> = points.iter().copied().map(point).collect();
+        let count = points.len() as i32;
+        unsafe {
+            GdipFillPolygon(
+                self.graphics,
+                brush,
+                points.as_ptr(),
+                count,
+                FillModeAlternate,
+            );
+            GdipDeleteBrush(brush);
+        }
+    }
+
+    pub fn outline_polygon(&mut self, points: &[Point], thickness: f32, color: u32) {
+        let mut closed = points.to_vec();
+        closed.extend(points.first());
+        self.line(&closed, thickness, color);
+    }
+
+    /// Draws a line through every point.
+    pub fn line(&mut self, points: &[Point], thickness: f32, color: u32) {
+        let points: Vec<_> = points.iter().copied().map(point).collect();
+        let mut pen = null_mut();
+        unsafe {
+            GdipCreatePen1(color, thickness, UnitPixel, &mut pen);
+            GdipSetPenLineJoin(pen, LineJoinRound);
+            GdipSetPenLineCap197819(pen, LineCapRound, LineCapRound, DashCapFlat);
+            GdipDrawLines(self.graphics, pen, points.as_ptr(), points.len() as i32);
+            GdipDeletePen(pen);
+        }
+    }
+
     pub fn fill(&mut self, rect: Rect, radius: f32, color: u32) {
         let path = rounded(rect, radius);
         let mut brush: *mut GpSolidFill = null_mut();
@@ -103,7 +173,6 @@ impl Canvas {
 
     /// Wrapped text starts at the top of `rect`. Other text is centred vertically.
     pub fn text(&mut self, text: &str, style: Style, rect: Rect, color: u32) {
-        let text = HSTRING::from(text);
         // GDI+ leaves this much space on both sides of the text.
         let padding = style.size / 6.0;
         let area = RectF {
@@ -112,31 +181,92 @@ impl Canvas {
             Width: rect.w + 2.0 * padding,
             Height: rect.h,
         };
-        let (mut family, mut face, mut format) = (null_mut(), null_mut(), null_mut());
+        let text = HSTRING::from(text);
+        let font = OpenFont::new(style);
         let mut brush: *mut GpSolidFill = null_mut();
-        let align = match style.align {
-            Align::Left => StringAlignmentNear,
-            Align::Center => StringAlignmentCenter,
-            Align::Right => StringAlignmentFar,
-        };
-        let (flags, line_align) = if style.wrap {
-            (0, StringAlignmentNear)
-        } else {
-            (StringFormatFlagsNoWrap.0, StringAlignmentCenter)
-        };
         unsafe {
-            GdipCreateFontFamilyFromName(style.font, null_mut(), &mut family);
-            GdipCreateFont(family, style.size, 0, UnitPixel, &mut face);
-            GdipCreateStringFormat(flags, 0, &mut format);
-            GdipSetStringFormatAlign(format, align);
-            GdipSetStringFormatLineAlign(format, line_align);
-            GdipSetStringFormatTrimming(format, StringTrimmingEllipsisCharacter);
             GdipCreateSolidFill(color, &mut brush);
-            GdipDrawString(self.graphics, &text, -1, face, &area, format, brush.cast());
+            GdipDrawString(
+                self.graphics,
+                &text,
+                -1,
+                font.face,
+                &area,
+                font.format,
+                brush.cast(),
+            );
             GdipDeleteBrush(brush.cast());
-            GdipDeleteStringFormat(format);
-            GdipDeleteFont(face);
-            GdipDeleteFontFamily(family);
+        }
+    }
+
+    /// How wide the text is on one line.
+    pub fn text_width(&self, text: &str, style: Style) -> f32 {
+        let text = HSTRING::from(text);
+        let font = OpenFont::new(style);
+        let (space, mut used) = (RectF::default(), RectF::default());
+        unsafe {
+            GdipMeasureString(
+                self.graphics,
+                &text,
+                -1,
+                font.face,
+                &space,
+                font.format,
+                &mut used,
+                null_mut(),
+                null_mut(),
+            )
+        };
+        (used.Width - style.size / 3.0).max(0.0)
+    }
+
+    /// Shows the canvas as the content of a layered window, including its
+    /// transparency. Without a position the window stays where it is.
+    pub fn show_on(&self, window: HWND, position: Option<POINT>) -> Result<()> {
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: self.width,
+                // Negative means the first row is at the top.
+                biHeight: -self.height,
+                biPlanes: 1,
+                biBitCount: 32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+            ..Default::default()
+        };
+        let size = SIZE {
+            cx: self.width,
+            cy: self.height,
+        };
+        let pixels = self.pixels();
+        unsafe {
+            let mut memory = null_mut();
+            let bitmap = CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut memory, None, 0)?;
+            std::ptr::copy_nonoverlapping(pixels.as_ptr(), memory.cast(), pixels.len());
+            let dc = CreateCompatibleDC(None);
+            let previous = SelectObject(dc, bitmap.into());
+            let result = UpdateLayeredWindow(
+                window,
+                None,
+                position.as_ref().map(std::ptr::from_ref),
+                Some(&size),
+                Some(dc),
+                Some(&POINT::default()),
+                COLORREF(0),
+                Some(&blend),
+                ULW_ALPHA,
+            );
+            SelectObject(dc, previous);
+            let _ = DeleteDC(dc);
+            let _ = DeleteObject(bitmap.into());
+            result
         }
     }
 
@@ -155,6 +285,75 @@ impl Drop for Canvas {
             GdipDisposeImage(self.bitmap.cast());
         }
     }
+}
+
+struct OpenFont {
+    family: *mut GpFontFamily,
+    face: *mut GpFont,
+    format: *mut GpStringFormat,
+}
+
+impl OpenFont {
+    fn new(style: Style) -> Self {
+        let (mut family, mut face, mut format) = (null_mut(), null_mut(), null_mut());
+        let align = match style.align {
+            Align::Left => StringAlignmentNear,
+            Align::Center => StringAlignmentCenter,
+            Align::Right => StringAlignmentFar,
+        };
+        let (flags, line_align) = if style.wrap {
+            (0, StringAlignmentNear)
+        } else {
+            (StringFormatFlagsNoWrap.0, StringAlignmentCenter)
+        };
+        let added = FONTS.load(Ordering::Acquire);
+        unsafe {
+            // Without a match in the added fonts, `family` stays empty.
+            if !added.is_null() {
+                GdipCreateFontFamilyFromName(style.font, added, &mut family);
+            }
+            if family.is_null() {
+                GdipCreateFontFamilyFromName(style.font, null_mut(), &mut family);
+            }
+            GdipCreateFont(family, style.size, 0, UnitPixel, &mut face);
+            GdipCreateStringFormat(flags, 0, &mut format);
+            GdipSetStringFormatAlign(format, align);
+            GdipSetStringFormatLineAlign(format, line_align);
+            GdipSetStringFormatTrimming(format, StringTrimmingEllipsisCharacter);
+        }
+        Self {
+            family,
+            face,
+            format,
+        }
+    }
+}
+
+impl Drop for OpenFont {
+    fn drop(&mut self) {
+        unsafe {
+            GdipDeleteStringFormat(self.format);
+            GdipDeleteFont(self.face);
+            GdipDeleteFontFamily(self.family);
+        }
+    }
+}
+
+/// Makes font files usable by name without installing them.
+pub fn add_fonts(files: &[&'static [u8]]) {
+    start();
+    let mut fonts = null_mut();
+    unsafe {
+        GdipNewPrivateFontCollection(&mut fonts);
+        for file in files {
+            GdipPrivateAddMemoryFont(fonts, file.as_ptr().cast(), file.len() as i32);
+        }
+    }
+    FONTS.store(fonts, Ordering::Release);
+}
+
+fn point((x, y): Point) -> PointF {
+    PointF { X: x, Y: y }
 }
 
 fn rounded(rect: Rect, radius: f32) -> *mut GpPath {
