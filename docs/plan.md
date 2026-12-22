@@ -26,7 +26,7 @@ It supports Windows 10 and 11 laptops with a Precision Touchpad. On any other to
 8. Raising the volume while muted also unmutes it.
 9. Video seek moves from the current position. A full-length slide covers the whole video at default sensitivity. The player jumps at most every 100 ms during a slide.
 10. If several players are open, video seek controls the one that is playing. If none is playing, it controls the one Windows shows in its media popup.
-11. If no player shares its length with Windows, video seek sends one arrow key press per 8 mm to the active window.
+11. If no player shares its length with Windows, video seek sends one arrow key press per 8 mm to the active window. In a browser with no player, the video is still loading, so the slide waits for it and sends no keys.
 12. Previous or next track fires once per slide.
 
 ## Settings
@@ -120,6 +120,7 @@ Done when the downloaded `.exe` runs on this laptop and the speed limits pass ag
 - Gestures may not work while an app running as administrator is in front.
 - Long videos move in big jumps. On this touchpad, 1 mm covers about 25 seconds of a 42 minute video. A lower sensitivity gives finer control.
 - A player that does not share its length, such as a live stream, gets arrow keys only if no other player is open. Otherwise the slide moves the other player.
+- Browsers may not share muted or very short videos with Windows. Video seek does nothing for those.
 - Arrow keys do something else when a video is not focused, such as moving a text cursor.
 - The level bar may not appear over games in exclusive fullscreen.
 - Windows may show an unknown publisher warning, because the `.exe` is not signed.

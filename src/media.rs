@@ -19,11 +19,26 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{VK_LEFT, VK_RIGHT};
 use windows::core::{Error, Result};
 
 use crate::actions::{STEP_MM, Steps};
-use crate::keys;
+use crate::{foreground, keys};
 
 /// The shortest time between two jumps. A video that has to jump again before
 /// it has drawn a frame would look frozen during the slide.
 const JUMP_INTERVAL: Duration = Duration::from_millis(100);
+/// The shortest time between two checks for a video that is still loading.
+const RETRY_INTERVAL: Duration = Duration::from_millis(100);
+/// Browsers share every video that plays with sound. If one shares nothing, the
+/// video is still loading, and key presses would act on the page instead.
+const BROWSERS: [&str; 9] = [
+    "arc.exe",
+    "brave.exe",
+    "chrome.exe",
+    "chromium.exe",
+    "firefox.exe",
+    "msedge.exe",
+    "opera.exe",
+    "vivaldi.exe",
+    "zen.exe",
+];
 /// Live streams can report an endless length.
 const LONGEST_SECONDS: f64 = 24.0 * 3600.0;
 /// Windows counts time in units of 100 nanoseconds.
@@ -59,6 +74,11 @@ impl Media {
 
 enum Target {
     Video(Video),
+    /// A browser is in front and its video is still loading.
+    Loading {
+        full_mm: f64,
+        checked: Instant,
+    },
     Keys(Steps),
 }
 
@@ -87,24 +107,15 @@ fn run(commands: &Receiver<Command>, show: impl Fn(f64, f64)) {
                 if let Target::Video(video) = &mut target {
                     video.jump();
                 }
-                target = match find(&mut manager) {
-                    Ok((session, timeline)) => {
-                        show(timeline.position, timeline.length);
-                        Target::Video(Video {
-                            session,
-                            timeline,
-                            full_mm,
-                            waiting: false,
-                            last_jump: None,
-                        })
-                    }
-                    Err(e) => {
-                        println!("Using the arrow keys, because no player shares its length: {e}");
-                        Target::Keys(Steps::new(STEP_MM))
-                    }
-                };
+                target = choose(&mut manager, full_mm, &show);
             }
             Ok(Command::Move(mm)) => match &mut target {
+                // The slide takes over from here once the video has loaded.
+                Target::Loading { full_mm, checked } => {
+                    if checked.elapsed() >= RETRY_INTERVAL {
+                        target = choose(&mut manager, *full_mm, &show);
+                    }
+                }
                 Target::Video(video) => {
                     let timeline = &mut video.timeline;
                     video.waiting |= timeline.advance(mm / video.full_mm);
@@ -129,6 +140,40 @@ fn run(commands: &Receiver<Command>, show: impl Fn(f64, f64)) {
     }
 }
 
+/// Picks what the slide controls.
+fn choose(manager: &mut Option<Manager>, full_mm: f64, show: &impl Fn(f64, f64)) -> Target {
+    let session = match player(manager) {
+        Ok(session) => session,
+        Err(_) if foreground::program().is_some_and(|p| is_browser(&p)) => {
+            return Target::Loading {
+                full_mm,
+                checked: Instant::now(),
+            };
+        }
+        Err(_) => return Target::Keys(Steps::new(STEP_MM)),
+    };
+    match read(&session) {
+        Ok(timeline) => {
+            show(timeline.position, timeline.length);
+            Target::Video(Video {
+                session,
+                timeline,
+                full_mm,
+                waiting: false,
+                last_jump: None,
+            })
+        }
+        Err(e) => {
+            println!("Using the arrow keys: {e}");
+            Target::Keys(Steps::new(STEP_MM))
+        }
+    }
+}
+
+fn is_browser(program: &str) -> bool {
+    BROWSERS.iter().any(|b| b.eq_ignore_ascii_case(program))
+}
+
 impl Video {
     /// How long to wait before the player may jump again.
     fn next_jump(&self) -> Duration {
@@ -151,25 +196,19 @@ impl Video {
     }
 }
 
-/// Finds the player to control and where it is now.
-fn find(manager: &mut Option<Manager>) -> Result<(Session, Timeline)> {
+/// Finds the player to control. Fails if no player is open.
+fn player(manager: &mut Option<Manager>) -> Result<Session> {
     let manager = match manager {
         Some(manager) => manager,
         None => manager.insert(Manager::RequestAsync()?.join()?),
     };
     let current = manager.GetCurrentSession()?;
     // Windows can still point at a paused player while another one plays.
-    let session = if is_playing(&current) {
-        current
-    } else {
-        manager
-            .GetSessions()?
-            .into_iter()
-            .find(is_playing)
-            .unwrap_or(current)
-    };
-    let timeline = read(&session)?;
-    Ok((session, timeline))
+    if is_playing(&current) {
+        return Ok(current);
+    }
+    let playing = manager.GetSessions()?.into_iter().find(is_playing);
+    Ok(playing.unwrap_or(current))
 }
 
 fn is_playing(session: &Session) -> bool {
@@ -249,18 +288,21 @@ mod tests {
         assert_eq!(timeline.position, 450.0);
     }
 
-    /// Slides through whatever plays now. Run it with `cargo test -- --ignored`.
+    /// Slides through a playing video of exactly 10 minutes. Run it with `cargo test -- --ignored`.
     #[test]
     #[ignore = "needs a playing video"]
     fn a_playing_video_follows_the_slide() {
         unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap() };
         let mut manager = None;
         let begin = Instant::now();
-        let (session, before) = find(&mut manager).unwrap();
-        println!("first search {:?}, {before:?}", begin.elapsed());
+        let session = player(&mut manager).unwrap();
+        let length = read(&session).unwrap().length;
+        println!("first search {:?}", begin.elapsed());
+        // Keeps the test away from a video that someone is watching.
         assert!(is_playing(&session), "play a video first");
+        assert_eq!(length, 600.0, "the test needs a 10 minute video");
         let begin = Instant::now();
-        find(&mut manager).unwrap();
+        player(&mut manager).unwrap();
         println!("next search {:?}", begin.elapsed());
 
         let media = Media::spawn(|_, _| {});
