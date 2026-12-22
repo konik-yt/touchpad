@@ -1,4 +1,5 @@
 mod app;
+mod bench;
 mod brightness;
 mod cursor;
 mod gesture;
@@ -8,5 +9,8 @@ mod touchpad;
 mod volume;
 
 fn main() -> windows::core::Result<()> {
-    app::run()
+    match std::env::args().nth(1).as_deref() {
+        Some("bench") => bench::run(),
+        _ => app::run(),
+    }
 }
