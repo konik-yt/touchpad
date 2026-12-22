@@ -1,6 +1,6 @@
 # Touchpad edge gestures: plan
 
-Status: approved. Stages 1 to 4 are done. Stage 5 is next.
+Status: approved. Stages 1 to 4 are done. Stage 5 is ready, and the release is not published yet.
 
 ## What it does
 
@@ -60,6 +60,8 @@ Volume and brightness show a slim bar with an icon and a percentage, on the side
 | Keys, scroll and zoom | The Windows SendInput call. |
 | Settings window | A separate process started from the same `.exe`. Closing it frees its memory. |
 | Saved settings | A text file in `%APPDATA%\touchpad`. |
+
+The `.exe` includes the Visual C++ runtime, so it needs nothing installed.
 
 The app makes no network connections and collects nothing.
 
