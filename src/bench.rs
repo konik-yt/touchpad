@@ -17,15 +17,17 @@ use crate::cursor::Freeze;
 use crate::level::Level;
 use crate::volume::Volume;
 
-const CALLS: usize = 100;
+const CHANGES: usize = 100;
 
 pub fn run() -> Result<()> {
-    println!("Changing each level by 1% and back, {CALLS} times.");
+    println!("Changing each level by 1% and back, {CHANGES} times.");
     measure("volume", 10.0, Volume::open()?)?;
     measure("brightness", 30.0, Brightness::open()?)?;
     check_freeze()
 }
 
+/// Times each change until the new level reads back, because Windows can return
+/// from a brightness call before the screen changes.
 fn measure(name: &str, limit_ms: f64, mut device: impl Level) -> Result<()> {
     let start = device.get()?;
     let other = if start > 0.5 {
@@ -33,31 +35,33 @@ fn measure(name: &str, limit_ms: f64, mut device: impl Level) -> Result<()> {
     } else {
         start + 0.01
     };
-    let mut times = Vec::with_capacity(CALLS);
-    let mut result = Ok(());
-    for i in 0..CALLS {
-        let begin = Instant::now();
-        result = device.set(if i % 2 == 0 { other } else { start });
-        times.push(begin.elapsed().as_secs_f64() * 1000.0);
-        if result.is_err() {
-            break;
-        }
-    }
-    let changed = device.set(other).and_then(|()| device.get());
+    let times: Result<Vec<_>> = (0..CHANGES)
+        .map(|i| time_change(&mut device, if i % 2 == 0 { other } else { start }))
+        .collect();
     device.set(start)?;
-    result?;
-    let works = (changed? - other).abs() < 0.005;
 
+    let mut times = times?;
     times.sort_by(f64::total_cmp);
     let at = |share: f64| times[((times.len() - 1) as f64 * share) as usize];
     println!(
-        "{name}: median {:.1} ms, 95% under {:.1} ms, slowest {:.1} ms (limit {limit_ms} ms), level {}",
+        "{name}: median {:.1} ms, 95% under {:.1} ms, slowest {:.1} ms (limit {limit_ms} ms)",
         at(0.5),
         at(0.95),
-        at(1.0),
-        if works { "changes" } else { "DOES NOT CHANGE" }
+        at(1.0)
     );
     Ok(())
+}
+
+/// Returns milliseconds, or infinity if the level never changed.
+fn time_change(device: &mut impl Level, target: f64) -> Result<f64> {
+    let begin = Instant::now();
+    device.set(target)?;
+    while (device.get()? - target).abs() > 0.005 {
+        if begin.elapsed() > Duration::from_millis(500) {
+            return Ok(f64::INFINITY);
+        }
+    }
+    Ok(begin.elapsed().as_secs_f64() * 1000.0)
 }
 
 /// Moves the mouse with synthetic input, first frozen and then free.
