@@ -14,6 +14,7 @@ mod keys;
 mod level;
 mod shortcut;
 mod touchpad;
+mod tray;
 mod volume;
 
 fn main() -> windows::core::Result<()> {
