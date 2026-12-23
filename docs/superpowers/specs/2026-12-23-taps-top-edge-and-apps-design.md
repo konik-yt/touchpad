@@ -1,6 +1,6 @@
 # Top edge, taps and settings per app
 
-Status: waiting for approval.
+Status: approved on 2026-12-23.
 
 ## Why
 
