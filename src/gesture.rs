@@ -17,6 +17,21 @@ impl Edge {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Corner {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+/// A place that can be tapped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Spot {
+    Edge(Edge),
+    Corner(Corner),
+}
+
 /// The width of each edge strip in millimetres. An edge that is off has none.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Strips {
