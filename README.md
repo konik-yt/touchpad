@@ -11,8 +11,9 @@ Slide one finger along an edge of your laptop's touchpad to change the volume, t
 | Left | Volume. Up is louder. |
 | Right | Brightness of the laptop screen. Up is brighter. |
 | Bottom | Position in the video that is playing. Right goes forward, and the full edge covers the whole video. |
+| Top | Off. You can choose an action for it in Settings. |
 
-Each edge can also scroll, zoom, change the track, press your own keyboard shortcuts, or do nothing.
+Each of the four edges can also scroll, zoom, change the track, press your own keyboard shortcuts, or do nothing.
 
 ## Install
 
