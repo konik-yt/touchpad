@@ -208,7 +208,7 @@ impl View {
 
     /// Every control on screen, in the order that Tab visits them.
     pub fn controls(&self) -> Vec<(Id, Rect)> {
-        let mut all: Vec<_> = [Edge::Left, Edge::Bottom, Edge::Right]
+        let mut all: Vec<_> = [Edge::Left, Edge::Top, Edge::Right, Edge::Bottom]
             .map(|edge| (Id::Edge(edge), self.label(edge).0))
             .into();
         if self.general {
@@ -829,7 +829,7 @@ mod tests {
         assert_eq!(view.focus, Id::Edge(Edge::Left));
         assert!(seen.contains(&Id::Action(Action::Volume)));
         assert_eq!(view.next_group(true), Id::Close);
-        assert_eq!(view.next_choice(false, true), Id::Edge(Edge::Bottom));
+        assert_eq!(view.next_choice(false, true), Id::Edge(Edge::Top));
         view.focus = Id::Action(Action::Brightness);
         assert_eq!(view.next_choice(false, true), Id::Action(Action::Zoom));
         assert_eq!(view.next_choice(true, false), Id::Action(Action::Volume));
@@ -883,9 +883,16 @@ mod tests {
         while widths.step(0.016, true) {}
         let mut off = light(false);
         off.config.left.action = Action::Off;
+        let mut wide = light(true);
+        wide.selected = Edge::Bottom;
+        wide.config.right.width_mm = 23.0;
+        wide.config.bottom.width_mm = 23.0;
+        wide.config.top.action = Action::Track;
+        while wide.step(0.016, true) {}
         for (name, mut view, scale) in [
             ("window-widths", widths, 1.0),
             ("window-off", off, 1.0),
+            ("window-wide", wide, 1.0),
             ("window-idle", idle, 1.0),
             ("window-dots", dots, 1.5),
             ("window-strip", strip, 1.0),
