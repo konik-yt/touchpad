@@ -490,7 +490,7 @@ impl State {
             Id::Screen(screen) => config.brightness_screen = screen,
             Id::LevelBar => config.level_bar ^= true,
             Id::Startup => config.start_with_windows ^= true,
-            Id::Width(_) | Id::Speed(_) | Id::Direction(_) => self.view.choose(id),
+            Id::Width(_) | Id::Direction(_) => self.view.choose(id),
             Id::Action(action) => {
                 let edge = self.view.edge_mut();
                 edge.action = action;

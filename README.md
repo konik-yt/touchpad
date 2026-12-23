@@ -31,7 +31,7 @@ Put one finger on an edge and slide along it. The cursor stays still until you l
 
 Click the taskbar icon and choose Settings to change:
 
-- what each edge does, how wide its strip is, how fast it is, and its direction
+- what each edge does, how wide its strip is, and its direction
 - whether brightness controls the laptop screen, an external monitor or both
 - the programs where gestures are off, such as games
 - the level bar on the screen, and starting with Windows

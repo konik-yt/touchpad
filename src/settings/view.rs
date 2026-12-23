@@ -27,17 +27,9 @@ pub const FONT_FILES: [&[u8]; 2] = [
 
 const LABEL: Point = (150.0, 44.0);
 
-/// The choices for the strip width and the speed. The settings file can hold
+/// The choices for the strip width. The settings file can hold
 /// other values, and then none of them is chosen.
 const WIDTHS_MM: [f64; 6] = [3.0, 6.0, 8.0, 12.0, 16.0, 24.0];
-const SPEEDS: [(f64, &str); 6] = [
-    (0.25, "¼x"),
-    (0.5, "½x"),
-    (1.0, "1x"),
-    (1.5, "1½x"),
-    (2.0, "2x"),
-    (4.0, "4x"),
-];
 /// The actions are in rows of this many.
 const COLUMNS: usize = 4;
 
@@ -47,8 +39,6 @@ pub enum Id {
     Action(Action),
     /// The position in `WIDTHS_MM`.
     Width(usize),
-    /// The position in `SPEEDS`.
-    Speed(usize),
     /// Whether the direction is reversed.
     Direction(bool),
     Forward,
@@ -206,12 +196,11 @@ impl View {
         self.config.edge_mut(self.selected)
     }
 
-    /// Takes over the width, speed or direction of a button.
+    /// Takes over the width or direction of a button.
     pub fn choose(&mut self, id: Id) {
         let edge = self.edge_mut();
         match id {
             Id::Width(i) => edge.width_mm = WIDTHS_MM[i],
-            Id::Speed(i) => edge.sensitivity = SPEEDS[i].0,
             Id::Direction(reversed) => edge.reversed = reversed,
             _ => {}
         }
@@ -237,16 +226,10 @@ impl View {
                 all.push((Id::Action(action), rect(x, y, 92.0, 66.0)));
             }
             let action = self.edge().action;
-            let small = |i: usize, y| rect(498.0 + i as f32 * 34.0, y, 28.0, 38.0);
-            let mut y = 428.0;
+            // Each row is level with a row of actions.
             if action != Action::Off {
-                all.extend((0..WIDTHS_MM.len()).map(|i| (Id::Width(i), small(i, y))));
-                y += 47.0;
-            }
-            // One slide changes the track once, at any speed.
-            if !matches!(action, Action::Off | Action::Track) {
-                all.extend((0..SPEEDS.len()).map(|i| (Id::Speed(i), small(i, y))));
-                y += 47.0;
+                let small = |i: usize| rect(498.0 + i as f32 * 34.0, 446.0, 28.0, 38.0);
+                all.extend((0..WIDTHS_MM.len()).map(|i| (Id::Width(i), small(i))));
             }
             if action == Action::Shortcuts {
                 let mut keys = [Id::Forward, Id::Back];
@@ -254,11 +237,11 @@ impl View {
                 if self.edge().reversed {
                     keys.reverse();
                 }
-                all.push((keys[0], rect(440.0, y, 256.0, 27.0)));
-                all.push((keys[1], rect(440.0, y + 32.0, 256.0, 27.0)));
+                all.push((keys[0], rect(440.0, 509.0, 256.0, 27.0)));
+                all.push((keys[1], rect(440.0, 541.0, 256.0, 27.0)));
             } else if action != Action::Off {
-                all.push((Id::Direction(false), rect(440.0, y, 125.0, 38.0)));
-                all.push((Id::Direction(true), rect(571.0, y, 125.0, 38.0)));
+                all.push((Id::Direction(false), rect(440.0, 520.0, 125.0, 38.0)));
+                all.push((Id::Direction(true), rect(571.0, 520.0, 125.0, 38.0)));
             }
         }
         all.push((Id::General, rect(636.0, 10.0, 36.0, 32.0)));
@@ -310,7 +293,6 @@ impl View {
             Id::Edge(edge) => self.selected == edge,
             Id::Action(action) => self.edge().action == action,
             Id::Width(i) => self.edge().width_mm == WIDTHS_MM[i],
-            Id::Speed(i) => self.edge().sensitivity == SPEEDS[i].0,
             Id::Direction(reversed) => self.edge().reversed == reversed,
             Id::General => self.general,
             Id::Screen(screen) => self.config.brightness_screen == screen,
@@ -422,10 +404,8 @@ impl View {
             heading("Gestures are off in", 380.0, 430.0, 18.0);
         }
         for (id, place) in &controls {
-            match id {
-                Id::Width(0) => heading("Width", 440.0, place.y, place.h),
-                Id::Speed(0) => heading("Speed", 440.0, place.y, place.h),
-                _ => {}
+            if *id == Id::Width(0) {
+                heading("Width", 440.0, place.y, place.h);
             }
         }
         if !self.general && self.edge().action == Action::Off {
@@ -498,12 +478,6 @@ impl View {
                 let w = WIDTHS_MM[i] as f32 * 0.85;
                 let strip = rect(place.x + (place.w - w) / 2.0, place.y + 8.0, w, 22.0);
                 p.fill(strip, (w / 2.0).min(2.0), color);
-            }
-            Id::Speed(i) => {
-                let color = p.button(place, 10.0, self.is_chosen(id), hover);
-                // The longest text is as wide as the button.
-                let around = rect(place.x - 4.0, place.y, place.w + 8.0, place.h);
-                p.text(SPEEDS[i].1, BOLD, 10.5, Align::Center, around, color);
             }
             Id::Direction(reversed) => {
                 let chosen = self.is_chosen(id);
@@ -828,7 +802,7 @@ mod tests {
     #[test]
     fn the_defaults_are_among_the_choices() {
         let view = view();
-        for group in [Id::Width(0), Id::Speed(0), Id::Direction(false)] {
+        for group in [Id::Width(0), Id::Direction(false)] {
             let controls = view.controls().into_iter().map(|(id, _)| id);
             let chosen = controls.filter(|&id| same_group(id, group) && view.is_chosen(id));
             assert_eq!(chosen.count(), 1, "{group:?}");
@@ -838,13 +812,9 @@ mod tests {
     #[test]
     fn every_choice_is_allowed_in_the_file() {
         for width in WIDTHS_MM {
-            for (speed, _) in SPEEDS {
-                let mut config = Config::default();
-                config.left.width_mm = width;
-                config.left.sensitivity = speed;
-                let left = config.left.check("left");
-                assert_eq!(left, Ok(()), "{width} mm, {speed}");
-            }
+            let mut config = Config::default();
+            config.left.width_mm = width;
+            assert_eq!(config.left.check("left"), Ok(()), "{width} mm");
         }
     }
 
@@ -852,7 +822,7 @@ mod tests {
     fn tab_visits_each_setting_once() {
         let mut view = view();
         let mut seen = Vec::new();
-        for _ in 0..7 {
+        for _ in 0..6 {
             seen.push(view.focus);
             view.focus = view.next_group(false);
         }

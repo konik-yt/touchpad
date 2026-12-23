@@ -38,7 +38,7 @@ It supports Windows 10 and 11 laptops with a Precision Touchpad. On any other to
 - A list names the apps where gestures are disabled. It starts empty.
 - Start with Windows is on by default.
 
-The settings window shows a 3D touchpad covered in dots. The dots under a finger rise and turn green, and a strip lights up where it is touched. Clicking a strip or its label selects that edge. Tiles choose the action, and buttons choose the width, the speed and the direction. The text uses Archivo Expanded, which is built into the `.exe` under the SIL Open Font License. Changes apply immediately. The window follows the Windows light or dark theme.
+The settings window shows a 3D touchpad covered in dots. The dots under a finger rise and turn green, and a strip lights up where it is touched. Clicking a strip or its label selects that edge. Tiles choose the action, and buttons choose the width and the direction. The sensitivity can be changed only in the settings file. The text uses Archivo Expanded, which is built into the `.exe` under the SIL Open Font License. Changes apply immediately. The window follows the Windows light or dark theme.
 
 The tray menu has Settings, Pause and Quit.
 

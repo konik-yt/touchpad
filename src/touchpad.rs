@@ -26,6 +26,9 @@ const TIP: u16 = 0x42;
 const CONFIDENCE: u16 = 0x47;
 const CONTACT_ID: u16 = 0x51;
 const CONTACT_COUNT: u16 = 0x54;
+const SCAN_TIME: u16 = 0x56;
+
+const PAGE_BUTTON: u16 = 0x09;
 
 /// Asks Windows to send touchpad reports to `window`, even in the background.
 pub fn register(window: HWND) -> Result<()> {
@@ -177,33 +180,66 @@ impl Touchpad {
         self.frame.take()
     }
 
+    /// Everything that touches the pad in one report, and whether the touchpad
+    /// takes it for a finger instead of a palm.
+    pub fn touches(&self, report: &mut [u8]) -> Vec<(Contact, bool)> {
+        self.fingers
+            .iter()
+            .filter_map(|&link| self.touch(link, report))
+            .collect()
+    }
+
+    /// Whether the pad itself is pressed down.
+    pub fn is_pressed(&self, report: &mut [u8]) -> bool {
+        self.usages(PAGE_BUTTON, None, report)
+            .is_some_and(|pressed| !pressed.is_empty())
+    }
+
+    /// The touchpad's own clock, in units of 0.1 ms. It starts over at 65536.
+    pub fn scan_time(&self, report: &[u8]) -> Option<u32> {
+        self.value(PAGE_DIGITIZER, 0, SCAN_TIME, report)
+    }
+
+    /// Windows' parsed description of the report format.
+    pub fn format(&self) -> &[u64] {
+        &self.format
+    }
+
     /// Returns `None` for a finger that just lifted and for a resting palm.
     fn finger(&self, link: u16, report: &mut [u8]) -> Option<Contact> {
+        self.touch(link, report)
+            .and_then(|(contact, confident)| confident.then_some(contact))
+    }
+
+    fn touch(&self, link: u16, report: &mut [u8]) -> Option<(Contact, bool)> {
+        let pressed = self.usages(PAGE_DIGITIZER, Some(link), report)?;
+        if !pressed.contains(&TIP) {
+            return None;
+        }
+        let contact = Contact {
+            id: self.value(PAGE_DIGITIZER, link, CONTACT_ID, report)?,
+            x: self.x.mm(self.value(PAGE_GENERIC, link, X, report)?),
+            y: self.y.mm(self.value(PAGE_GENERIC, link, Y, report)?),
+        };
+        Some((contact, pressed.contains(&CONFIDENCE)))
+    }
+
+    /// The switches of one page that are on.
+    fn usages(&self, page: u16, link: Option<u16>, report: &mut [u8]) -> Option<Vec<u16>> {
         let mut pressed = [0u16; 8];
         let mut count = pressed.len() as u32;
         let status = unsafe {
             HidP_GetUsages(
                 HidP_Input,
-                PAGE_DIGITIZER,
-                Some(link),
+                page,
+                link,
                 pressed.as_mut_ptr(),
                 &mut count,
                 self.parsed(),
                 report,
             )
         };
-        if status != HIDP_STATUS_SUCCESS {
-            return None;
-        }
-        let pressed = &pressed[..count as usize];
-        if !pressed.contains(&TIP) || !pressed.contains(&CONFIDENCE) {
-            return None;
-        }
-        Some(Contact {
-            id: self.value(PAGE_DIGITIZER, link, CONTACT_ID, report)?,
-            x: self.x.mm(self.value(PAGE_GENERIC, link, X, report)?),
-            y: self.y.mm(self.value(PAGE_GENERIC, link, Y, report)?),
-        })
+        (status == HIDP_STATUS_SUCCESS).then(|| pressed[..count as usize].to_vec())
     }
 
     fn value(&self, page: u16, link: u16, usage: u16, report: &[u8]) -> Option<u32> {
