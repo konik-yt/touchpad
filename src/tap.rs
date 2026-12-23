@@ -19,6 +19,9 @@ const CLICK_WAIT: Duration = Duration::from_millis(150);
 const LANDING: Duration = Duration::from_millis(30);
 /// A release that did not come is forgotten this long after the pad is empty.
 const GIVE_UP: Duration = Duration::from_millis(500);
+/// A touch without a report for this long is over, although its lift was never
+/// reported. A finger on the pad sends one every few milliseconds.
+const SILENCE: Duration = Duration::from_millis(500);
 /// Windows releases the button of a tap's click up to this long after the lift.
 /// A finger that lands before that keeps it down until it lifts.
 const HELD_CLICK: Duration = Duration::from_millis(250);
@@ -123,8 +126,10 @@ impl Touch {
 pub struct Taps {
     touch: Option<Touch>,
     last: Option<Tap>,
-    /// The releases that belong to blocked presses, for each button.
-    owed: [bool; 2],
+    /// How many releases belong to blocked presses, for each button.
+    owed: [u8; 2],
+    /// When the last report came.
+    reported: Option<Instant>,
     /// When the pad last became empty.
     emptied: Option<Instant>,
 }
@@ -134,7 +139,8 @@ impl Taps {
         Self {
             touch: None,
             last: None,
-            owed: [false; 2],
+            owed: [0; 2],
+            reported: None,
             emptied: None,
         }
     }
@@ -156,6 +162,11 @@ impl Taps {
         (width, height): (f64, f64),
         action_at: impl FnOnce(Spot) -> bool,
     ) -> Option<Spot> {
+        let silent = self.reported.map(|at| now.duration_since(at));
+        if self.touch.is_some() && silent.is_some_and(|time| time >= SILENCE) {
+            self.reset();
+        }
+        self.reported = Some(now);
         self.give_up(now);
         if touches.fingers.is_empty() && !touches.palm {
             return self.lift(touches.pressed, now, blocked);
@@ -218,14 +229,23 @@ impl Taps {
     /// Whether to keep a button press from Windows. Call from the hook.
     pub fn on_press(&mut self, button: Button, now: Instant) -> bool {
         self.give_up(now);
+        let emptied = self.emptied;
         let block = match &mut self.touch {
-            Some(touch) if touch.pressed || now.duration_since(touch.began) >= LANDING => {
+            // The click of the touch before arrives within `CLICK_WAIT`. After
+            // that, even a finger that just landed made this one.
+            Some(touch)
+                if touch.pressed
+                    || now.duration_since(touch.began) >= LANDING
+                    || emptied.is_none_or(|at| touch.began.duration_since(at) > CLICK_WAIT) =>
+            {
                 touch.claim(now)
             }
             // An empty pad, or a finger that just landed.
             _ => self.claim_last(now),
         };
-        self.owed[button as usize] |= block;
+        let owed = &mut self.owed[button as usize];
+        // A press that passes must get its release, or the button stays down.
+        *owed = if block { owed.saturating_add(1) } else { 0 };
         block
     }
 
@@ -242,7 +262,10 @@ impl Taps {
 
     /// Whether to keep a button release from Windows.
     pub fn on_release(&mut self, button: Button) -> bool {
-        std::mem::take(&mut self.owed[button as usize])
+        let owed = &mut self.owed[button as usize];
+        let block = *owed > 0;
+        *owed = owed.saturating_sub(1);
+        block
     }
 
     /// Whether the hook has to be installed.
@@ -252,7 +275,7 @@ impl Taps {
             .last
             .as_ref()
             .is_some_and(|t| now.duration_since(t.lifted) <= CLICK_WAIT);
-        let release = self.owed != [false; 2] && !self.is_given_up(now);
+        let release = self.owed != [0; 2] && !self.is_given_up(now);
         candidate || tap || release
     }
 
@@ -263,7 +286,7 @@ impl Taps {
 
     fn give_up(&mut self, now: Instant) {
         if self.is_given_up(now) {
-            self.owed = [false; 2];
+            self.owed = [0; 2];
         }
     }
 }
@@ -539,6 +562,57 @@ mod tests {
         assert!(!run.release());
     }
 
+    /// A real click between a blocked press and its release must not lose its
+    /// own release, or the button would stay down.
+    #[test]
+    fn a_press_that_passes_gets_its_release() {
+        let mut run = Run::new();
+        run.tap(0, LEFT);
+        assert!(run.press(101));
+        assert!(!run.press(130));
+        assert!(!run.release());
+        assert!(!run.release());
+        // Two blocked presses still have two blocked releases.
+        let mut run = Run::new();
+        run.tap(0, LEFT);
+        assert!(run.press(101));
+        run.finger(120, LEFT);
+        assert!(run.press(200));
+        assert!(run.release());
+        assert!(run.release());
+        assert!(!run.release());
+    }
+
+    #[test]
+    fn a_very_short_tap_blocks_a_click_just_before_its_lift() {
+        let mut run = Run::new();
+        run.finger(0, LEFT);
+        assert!(run.press(9));
+        assert_eq!(run.lift(10), LEFT_EDGE);
+        assert!(run.release());
+        // The click can still come from a touch that lifted a moment ago.
+        for (since, blocked) in [(150, false), (151, true)] {
+            let mut run = Run::new();
+            run.tap(0, MIDDLE);
+            run.finger(100 + since, LEFT);
+            assert_eq!(run.press(100 + since + 9), blocked, "{since}");
+        }
+    }
+
+    /// The report of a lift can be lost, for example when the laptop sleeps.
+    #[test]
+    fn a_touch_without_reports_is_forgotten() {
+        let mut run = Run::new();
+        run.finger(0, MIDDLE);
+        assert_eq!(run.tap(5000, LEFT), LEFT_EDGE);
+        // A blocked click from before runs nothing later.
+        let mut run = Run::new();
+        run.finger(0, LEFT);
+        assert!(run.press(90));
+        assert_eq!(run.tap(5000, MIDDLE), None);
+        assert!(!run.release());
+    }
+
     #[test]
     fn a_click_without_a_tap_passes() {
         let mut run = Run::new();
@@ -658,10 +732,13 @@ mod tests {
             run.finger(0, LEFT);
             let just_before = run.at(100) - Duration::from_micros(600);
             assert!(run.taps.on_press(Button::Left, just_before));
+            for ms in (200..lift).step_by(100) {
+                run.finger(ms, LEFT);
+            }
             assert_eq!(run.lift(lift), LEFT_EDGE, "{lift}");
+            assert!(run.release());
             // It blocks no other press.
             assert!(!run.press(lift + 10));
-            assert!(run.release());
         }
     }
 
@@ -742,7 +819,9 @@ mod tests {
         run.tap(0, LEFT);
         assert!(run.press(101));
         // A drag after the tap. Windows releases the button when it ends.
-        run.finger(200, MIDDLE);
+        for ms in (200..5000).step_by(100) {
+            run.finger(ms, MIDDLE);
+        }
         assert!(run.needs_hook(5000));
         run.lift(5000);
         assert!(run.needs_hook(5499));

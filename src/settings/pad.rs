@@ -628,6 +628,8 @@ impl Pad {
             raster.bar(&bar, &look, &[], corners, &to_pad);
         }
 
+        // A selected spot is bright, so the dots under it would show.
+        let taps = CORNERS.map(|c| taps[c as usize] || selected == Spot::Corner(c));
         let idle = rgb(colors.dot);
         for dot in &self.dots {
             if self.is_covered((dot.x, dot.y), widths, taps) {
