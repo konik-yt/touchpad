@@ -16,6 +16,7 @@ mod gesture;
 mod keys;
 mod level;
 mod media;
+mod record;
 mod settings;
 mod shortcut;
 mod startup;
@@ -52,7 +53,16 @@ fn main() {
         return;
     }
     if is_already_running() {
-        tell("touchpad is already running. Look for its icon in the taskbar corner.");
+        tell(
+            "touchpad is already running. Look for its icon in the taskbar corner. \
+             To make a recording, choose Quit there first.",
+        );
+        return;
+    }
+    if std::env::args().nth(1).as_deref() == Some(record::ARGUMENT) {
+        if let Err(e) = record::run(std::env::args().nth(2)) {
+            tell(&format!("The recording stopped: {e}"));
+        }
         return;
     }
     if let Err(e) = app::run() {
