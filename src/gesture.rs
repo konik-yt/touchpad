@@ -249,6 +249,24 @@ mod tests {
     }
 
     #[test]
+    fn the_nearer_edge_wins_where_top_and_bottom_overlap() {
+        let strips = Strips {
+            top: Some(30.0),
+            bottom: Some(30.0),
+            ..STRIPS
+        };
+        for (y, edge) in [(22.0, Edge::Top), (28.0, Edge::Bottom)] {
+            let mut r = Recognizer::new(W, 50.0, strips);
+            r.update(&[at(50.0, y)], false);
+            assert_eq!(
+                r.update(&[at(53.0, y)], false),
+                Some(Event::Started(edge)),
+                "{y}"
+            );
+        }
+    }
+
+    #[test]
     fn taps_do_nothing() {
         assert_eq!(replay(&[(115.0, 50.0), (115.5, 49.0)]), []);
     }

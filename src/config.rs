@@ -364,6 +364,7 @@ mod tests {
         let config = Config::parse(old).unwrap();
         assert_eq!(config.top, EdgeSettings::new(Action::Off));
         let saved = config.write(old).unwrap();
+        assert!(saved.contains("[top]"), "{saved}");
         assert_eq!(Config::parse(&saved), Ok(config));
     }
 
