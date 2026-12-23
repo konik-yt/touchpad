@@ -60,7 +60,7 @@ fn main() {
         return;
     }
     if std::env::args().nth(1).as_deref() == Some(record::ARGUMENT) {
-        if let Err(e) = record::run(std::env::args().nth(2)) {
+        if let Err(e) = record::run(std::env::args().nth(2), std::env::args().nth(3)) {
             tell(&format!("The recording stopped: {e}"));
         }
         return;

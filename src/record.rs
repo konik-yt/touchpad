@@ -1,6 +1,6 @@
 //! Records what the touchpad reports and which mouse events Windows makes from it.
 //!
-//! Run `touchpad record [file]`. A window that covers the screen says what to do,
+//! Run `touchpad record [file] [step]`. A step name records only that step. A window that covers the screen says what to do,
 //! so test clicks cannot reach other programs. `tools/read_recording.py` sums up
 //! the file. Keys are recorded as times only, never which key.
 //!
@@ -234,6 +234,7 @@ struct State {
     size: (f64, f64),
     path: PathBuf,
     step: usize,
+    is_only_step: bool,
     step_began: Instant,
     /// When a timed step got its first touch or key.
     clock: Option<Instant>,
@@ -284,7 +285,14 @@ fn flush() -> std::io::Result<()> {
     LOG.with_borrow_mut(|log| log.as_mut().map_or(Ok(()), |log| log.file.flush()))
 }
 
-pub fn run(path: Option<String>) -> Result<()> {
+pub fn run(path: Option<String>, only: Option<String>) -> Result<()> {
+    let first = match &only {
+        Some(name) => STEPS
+            .iter()
+            .position(|step| step.name == name)
+            .ok_or_else(|| std::io::Error::other(format!("there is no step called {name}")))?,
+        None => 0,
+    };
     let path = std::path::absolute(path.unwrap_or_else(|| "recording.txt".into()))?;
     let pads = touchpad::connected();
     let Some(pad) = pads.first() else {
@@ -305,7 +313,8 @@ pub fn run(path: Option<String>) -> Result<()> {
         pads,
         size,
         path,
-        step: 0,
+        step: first,
+        is_only_step: only.is_some(),
         step_began: now,
         clock: None,
         shown_seconds: 0,
@@ -314,7 +323,8 @@ pub fn run(path: Option<String>) -> Result<()> {
         last_touch: now,
         needs_drawing: true,
     }));
-    log("step", STEPS[0].name);
+    log("step", STEPS[first].name);
+    BLOCKING.with_borrow_mut(|b| b.on |= STEPS[first].block);
 
     let window = create_window()?;
     touchpad::register(window)?;
@@ -578,7 +588,7 @@ impl State {
         if matches!(step.goal, Seconds(_)) && !self.is_paused() {
             self.clock.get_or_insert_with(Instant::now);
         } else if enter {
-            self.begin(self.step + 1);
+            self.begin_next();
         }
         false
     }
@@ -600,7 +610,7 @@ impl State {
     fn advance(&mut self) -> bool {
         let done = self.is_step_done();
         if done {
-            self.begin(self.step + 1);
+            self.begin_next();
         }
         let seconds = self.clock.map_or(0, |c| c.elapsed().as_secs());
         if self.shown_seconds != seconds {
@@ -610,8 +620,12 @@ impl State {
         done
     }
 
-    fn begin(&mut self, step: usize) {
-        self.step = step;
+    fn begin_next(&mut self) {
+        self.step = if self.is_only_step {
+            STEPS.len()
+        } else {
+            self.step + 1
+        };
         self.step_began = Instant::now();
         self.clock = None;
         self.touches = 0;
@@ -731,7 +745,7 @@ mod tests {
             thread::sleep(Duration::from_millis(300));
             press_escape();
         });
-        run(Some(path.display().to_string())).unwrap();
+        run(Some(path.display().to_string()), None).unwrap();
         sender.join().unwrap();
 
         let text = std::fs::read_to_string(&path).unwrap();
@@ -768,6 +782,7 @@ mod tests {
             size: (117.0, 72.0),
             path: "C:\\Users\\name\\recording.txt".into(),
             step: 0,
+            is_only_step: false,
             step_began: now,
             clock: None,
             shown_seconds: 0,
