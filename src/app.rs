@@ -174,9 +174,10 @@ impl App {
         };
         self.last_report = received;
         for report in input.reports() {
-            let Some(contacts) = self.pads[index].touchpad.read(report) else {
+            let Some(touches) = self.pads[index].touchpad.read(report) else {
                 continue;
             };
+            let contacts = touches.fingers;
             if !contacts.is_empty() && self.pads[index].recognizer.is_idle() {
                 self.on_touch(index);
             }

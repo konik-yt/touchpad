@@ -383,8 +383,9 @@ impl State {
         let pad = &mut self.pads[index];
         let mut touched = false;
         for report in input.reports() {
-            if let Some(contacts) = pad.read(report) {
-                self.view.touch((pad.width(), pad.height()), &contacts);
+            if let Some(touches) = pad.read(report) {
+                self.view
+                    .touch((pad.width(), pad.height()), &touches.fingers);
                 touched = true;
             }
         }
