@@ -4,21 +4,22 @@ Status: approved. Stages 1 to 4 are done. Stage 5 is ready, and the release is n
 
 ## What it does
 
-A Windows tray app, written in Rust. Sliding one finger along an edge of the touchpad controls something.
+A Windows tray app, written in Rust. Sliding one finger along any of the four edges of the touchpad controls something.
 
 | Edge | Default action | Direction |
 | --- | --- | --- |
 | Right | Brightness of the laptop screen | Up raises it |
 | Left | Volume | Up raises it |
 | Bottom | Video position, scaled to the length of the video | Right goes forward |
+| Top | Off | Right goes forward |
 
 It supports Windows 10 and 11 laptops with a Precision Touchpad. On any other touchpad it says the touchpad is not supported.
 
 ## Gesture rules
 
-1. A slide can start only when a single finger first lands inside an edge strip. Strips are 8 mm wide by default and at least 3 mm.
+1. A slide can start only when a single finger first lands inside an edge strip. Strips are 8 mm wide by default and from 3 to 30 mm.
 2. The slide starts after the finger moves 2 mm along the edge. If it moves 2 mm away from the edge direction first, the touch stays a normal touch until the finger lifts.
-3. In a bottom corner, the direction of the first 2 mm picks the edge.
+3. In any corner, the direction of the first 2 mm picks the edge.
 4. A second finger, or a mouse button that is already held down, cancels the gesture.
 5. The cursor freezes from the start of the slide until the finger lifts. A separate mouse freezes too. The cursor may move slightly during the first 2 mm.
 6. The freeze ends by itself if touch data stops arriving, so a fault cannot leave the cursor stuck.
@@ -38,13 +39,13 @@ It supports Windows 10 and 11 laptops with a Precision Touchpad. On any other to
 - A list names the apps where gestures are disabled. It starts empty.
 - Start with Windows is on by default.
 
-The settings window shows a 3D touchpad covered in dots. The dots under a finger rise and turn green, and a strip lights up where it is touched. Clicking a strip or its label selects that edge. Tiles choose the action, and buttons choose the width and the direction. The sensitivity can be changed only in the settings file. The text uses Archivo Expanded, which is built into the `.exe` under the SIL Open Font License. Changes apply immediately. The window follows the Windows light or dark theme.
+The settings window shows a 3D touchpad covered in dots. The dots under a finger rise and turn green, and a strip lights up where it is touched. Clicking a strip or its label selects that edge. Tiles choose the action, a slider chooses the width, and buttons choose the direction. The sensitivity can be changed only in the settings file. The text uses Archivo Expanded, which is built into the `.exe` under the SIL Open Font License. Changes apply immediately. The window follows the Windows light or dark theme.
 
 The tray menu has Settings, Pause and Quit.
 
 ## Level bar
 
-Volume and brightness show a slim bar with an icon and a percentage, on the side of the screen that matches the edge. An action on the bottom edge shows a horizontal bar at the bottom. The bar never takes focus or blocks clicks, and it disappears one second after the finger lifts.
+Volume and brightness show a slim bar with an icon and a percentage, on the side of the screen that matches the edge. An action on the top or bottom edge shows a horizontal bar at that edge of the screen. The bar never takes focus or blocks clicks, and it disappears one second after the finger lifts.
 
 ## How it works
 

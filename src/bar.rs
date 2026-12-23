@@ -181,7 +181,7 @@ extern "system" fn on_message(
 ) -> LRESULT {
     match message {
         WM_BEGIN => STATE.with_borrow_mut(|state| {
-            state.edge = [Edge::Left, Edge::Right, Edge::Bottom][value.0];
+            state.edge = [Edge::Left, Edge::Right, Edge::Bottom, Edge::Top][value.0];
             state.source = SOURCES.into_iter().find(|&s| s as isize == source.0);
             state.sliding = true;
             state.shown = None;
@@ -231,6 +231,7 @@ fn show(window: HWND, edge: Edge, source: Source, value: usize) -> Result<()> {
             (area.left + area.right - w) / 2,
             area.bottom - (BOTTOM_MARGIN * scale) as i32 - h,
         ),
+        Edge::Top => ((area.left + area.right - w) / 2, area.top + margin),
     };
     let (x, y) = position;
     canvas.show_on(window, Some(POINT { x, y }))?;
@@ -265,7 +266,7 @@ fn screen() -> Result<(RECT, f32)> {
 }
 
 fn draw(edge: Edge, source: Source, value: usize, scale: f32) -> Canvas {
-    let vertical = edge != Edge::Bottom;
+    let vertical = !edge.is_level();
     let video = source == Source::Video;
     let (filled, label) = if video {
         let (position, length) = unpack(value);
@@ -358,6 +359,7 @@ mod tests {
             ("mute", Edge::Left, Source::Volume, 0, 1.5),
             ("right", Edge::Right, Source::Laptop, 100, 1.5),
             ("bottom", Edge::Bottom, Source::Volume, 30, 2.0),
+            ("top", Edge::Top, Source::Volume, 30, 1.5),
             ("video", Edge::Bottom, Source::Video, pack(720, 2506), 2.0),
             (
                 "long",

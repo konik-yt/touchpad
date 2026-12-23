@@ -8,6 +8,13 @@ pub enum Edge {
     Left,
     Right,
     Bottom,
+    Top,
+}
+
+impl Edge {
+    pub fn is_level(self) -> bool {
+        matches!(self, Edge::Top | Edge::Bottom)
+    }
 }
 
 /// The width of each edge strip in millimetres. An edge that is off has none.
@@ -16,6 +23,7 @@ pub struct Strips {
     pub left: Option<f64>,
     pub right: Option<f64>,
     pub bottom: Option<f64>,
+    pub top: Option<f64>,
 }
 
 /// One finger on the pad, in millimetres from the top left corner.
@@ -125,9 +133,10 @@ impl Recognizer {
                 }
             }
             State::Sliding { edge, last } if last.id == contact.id => {
-                let distance = match edge {
-                    Edge::Left | Edge::Right => last.y - contact.y,
-                    Edge::Bottom => contact.x - last.x,
+                let distance = if edge.is_level() {
+                    contact.x - last.x
+                } else {
+                    last.y - contact.y
                 };
                 self.state = State::Sliding {
                     edge,
@@ -152,7 +161,18 @@ impl Recognizer {
     fn edge_for(&self, start: Contact, horizontal: bool) -> Option<Edge> {
         let within = |strip: Option<f64>, distance: f64| strip.is_some_and(|mm| distance <= mm);
         if horizontal {
-            within(self.strips.bottom, self.height - start.y).then_some(Edge::Bottom)
+            let top = within(self.strips.top, start.y);
+            let bottom = within(self.strips.bottom, self.height - start.y);
+            match (top, bottom) {
+                (true, true) => Some(if start.y <= self.height - start.y {
+                    Edge::Top
+                } else {
+                    Edge::Bottom
+                }),
+                (true, false) => Some(Edge::Top),
+                (false, true) => Some(Edge::Bottom),
+                (false, false) => None,
+            }
         } else if within(self.strips.left, start.x) {
             Some(Edge::Left)
         } else if within(self.strips.right, self.width - start.x) {
@@ -173,6 +193,7 @@ mod tests {
         left: Some(8.0),
         right: Some(8.0),
         bottom: Some(8.0),
+        top: Some(8.0),
     };
 
     fn at(x: f64, y: f64) -> Contact {
@@ -215,6 +236,37 @@ mod tests {
     }
 
     #[test]
+    fn sliding_right_along_the_top_is_positive() {
+        assert_eq!(
+            replay(&[(50.0, 2.0), (53.0, 2.0), (57.0, 2.0)]),
+            [Event::Started(Edge::Top), Event::Moved(4.0), Event::Ended]
+        );
+    }
+
+    #[test]
+    fn swiping_down_from_the_top_stays_a_normal_touch() {
+        assert_eq!(replay(&[(50.0, 1.0), (50.0, 5.0), (60.0, 30.0)]), []);
+    }
+
+    #[test]
+    fn the_nearer_edge_wins_where_top_and_bottom_overlap() {
+        let strips = Strips {
+            top: Some(30.0),
+            bottom: Some(30.0),
+            ..STRIPS
+        };
+        for (y, edge) in [(22.0, Edge::Top), (28.0, Edge::Bottom)] {
+            let mut r = Recognizer::new(W, 50.0, strips);
+            r.update(&[at(50.0, y)], false);
+            assert_eq!(
+                r.update(&[at(53.0, y)], false),
+                Some(Event::Started(edge)),
+                "{y}"
+            );
+        }
+    }
+
+    #[test]
     fn taps_do_nothing() {
         assert_eq!(replay(&[(115.0, 50.0), (115.5, 49.0)]), []);
     }
@@ -238,6 +290,18 @@ mod tests {
         assert_eq!(
             replay(&[(2.0, 70.0), (5.0, 70.0)])[0],
             Event::Started(Edge::Bottom)
+        );
+        assert_eq!(
+            replay(&[(2.0, 2.0), (2.0, 5.0)])[0],
+            Event::Started(Edge::Left)
+        );
+        assert_eq!(
+            replay(&[(2.0, 2.0), (5.0, 2.0)])[0],
+            Event::Started(Edge::Top)
+        );
+        assert_eq!(
+            replay(&[(115.0, 2.0), (112.0, 2.0)])[0],
+            Event::Started(Edge::Top)
         );
     }
 
@@ -277,6 +341,7 @@ mod tests {
             left: None,
             right: Some(20.0),
             bottom: None,
+            top: None,
         };
         let mut r = Recognizer::new(W, H, strips);
         r.update(&[at(2.0, 50.0)], false);

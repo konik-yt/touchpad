@@ -9,7 +9,7 @@ use std::f32::consts::PI;
 use crate::canvas::{Canvas, Point};
 use crate::gesture::{Contact, Edge};
 
-pub const EDGES: [Edge; 3] = [Edge::Left, Edge::Right, Edge::Bottom];
+pub const EDGES: [Edge; 4] = [Edge::Left, Edge::Right, Edge::Bottom, Edge::Top];
 
 /// How far the pad is turned and tilted, in radians.
 const TURN: f32 = 0.628;
@@ -30,6 +30,8 @@ const RISE: f32 = 16.0;
 const REACH: f32 = 12.0;
 /// How far a strip's light stays away from the side of the pad.
 const INSET: f32 = 1.6;
+/// How far every bar stops from the corners of the pad.
+const BAR_END: f32 = 11.0;
 const LIGHT_REACH: f32 = 16.0;
 const HALO: f32 = 5.0;
 
@@ -52,7 +54,7 @@ pub struct PadColors {
 }
 
 /// The width of each strip in the order of `EDGES`. An edge that is off has none.
-pub type Widths = [Option<f32>; 3];
+pub type Widths = [Option<f32>; 4];
 
 struct Dot {
     x: f32,
@@ -69,11 +71,11 @@ pub struct Pad {
     squash: f32,
     dots: Vec<Dot>,
     /// How brightly each strip is lit, and where along it the finger is.
-    lit: [f32; 3],
-    spot: [f32; 3],
+    lit: [f32; 4],
+    spot: [f32; 4],
     /// How far from the side of the pad each light reaches. It follows the
     /// width of the strip.
-    reach: [f32; 3],
+    reach: [f32; 4],
     touches: Vec<Point>,
     /// How much of each pixel belongs to the top of the pad.
     top: Vec<u8>,
@@ -140,9 +142,9 @@ impl Pad {
             center: (0.0, 0.0),
             squash: 1.0,
             dots: Vec::new(),
-            lit: [0.0; 3],
-            spot: [0.5; 3],
-            reach: widths.map(|w| reach(w.unwrap_or(0.0))),
+            lit: [0.0; 4],
+            spot: [0.5; 4],
+            reach: widths.map(|w| reach(w.unwrap_or(8.0))),
             touches: Vec::new(),
             top: Vec::new(),
         };
@@ -244,15 +246,13 @@ impl Pad {
         points
     }
 
-    fn bar(&self, edge: Edge, widths: &Widths) -> Bar {
+    fn bar(&self, edge: Edge) -> Bar {
         let (w, h) = (self.width, self.height);
         let deep = self.reach[edge as usize];
         let (middle, half) = ((INSET + deep) / 2.0, (deep - INSET) / 2.0);
         let radius = half.min(3.4);
-        // Thin bars end earlier, before the pad's round corners.
-        let gap = 4.0 - 0.6 * radius;
-        if edge != Edge::Bottom {
-            return Bar {
+        if !edge.is_level() {
+            Bar {
                 middle: (
                     if edge == Edge::Left {
                         middle
@@ -261,33 +261,36 @@ impl Pad {
                     },
                     h / 2.0,
                 ),
-                half: (half, h / 2.0 - gap),
+                half: (half, h / 2.0 - BAR_END),
                 radius,
                 upright: true,
-            };
-        }
-        // The bottom bar lies between the other two.
-        let end = |side: Edge| match widths[side as usize] {
-            Some(_) => self.reach[side as usize] + 1.2 + gap - INSET,
-            None => gap,
-        };
-        let (left, right) = (end(Edge::Left), w - end(Edge::Right));
-        Bar {
-            middle: ((left + right) / 2.0, h - middle),
-            half: ((right - left) / 2.0, half),
-            radius,
-            upright: false,
+            }
+        } else {
+            Bar {
+                middle: (
+                    w / 2.0,
+                    if edge == Edge::Top {
+                        middle
+                    } else {
+                        h - middle
+                    },
+                ),
+                half: (w / 2.0 - BAR_END, half),
+                radius,
+                upright: false,
+            }
         }
     }
 
-    fn distances(&self, (x, y): Point) -> [f32; 3] {
-        [x, self.width - x, self.height - y]
+    fn distances(&self, (x, y): Point) -> [f32; 4] {
+        [x, self.width - x, self.height - y, y]
     }
 
     /// Whether a strip's light takes the place of a dot.
     fn is_covered(&self, point: Point, widths: &Widths) -> bool {
-        let distances = self.distances(point);
-        (0..3).any(|i| widths[i].is_some() && distances[i] < self.reach[i] + 0.9)
+        EDGES
+            .into_iter()
+            .any(|edge| widths[edge as usize].is_some() && self.bar(edge).distance(point) < 0.9)
     }
 
     /// The strip that a point on the pad belongs to.
@@ -307,6 +310,7 @@ impl Pad {
                 Edge::Left => [(0.0, 0.0), (deep, 0.0), (deep, h), (0.0, h)],
                 Edge::Right => [(w - deep, 0.0), (w, 0.0), (w, h), (w - deep, h)],
                 Edge::Bottom => [(0.0, h - deep), (w, h - deep), (w, h), (0.0, h)],
+                Edge::Top => [(0.0, 0.0), (w, 0.0), (w, deep), (0.0, deep)],
             }
             .map(|(x, y)| self.project(x, y, 0.0));
             (0..4).all(|i| {
@@ -324,6 +328,7 @@ impl Pad {
                 Edge::Left => (-mm, h / 2.0),
                 Edge::Right => (w + mm, h / 2.0),
                 Edge::Bottom => (w / 2.0, h + mm),
+                Edge::Top => (w / 2.0, -mm),
             };
             self.project(x, y, 0.0)
         };
@@ -347,7 +352,7 @@ impl Pad {
 
     /// Whether the lights still have to follow a change of the widths.
     pub fn is_resizing(&self, widths: &Widths) -> bool {
-        (0..3).any(|i| widths[i].is_some_and(|w| self.reach[i] != reach(w)))
+        (0..4).any(|i| self.reach[i] != reach(widths[i].unwrap_or(8.0)))
     }
 
     /// Moves everything towards where it belongs. Returns whether it still moves.
@@ -369,7 +374,7 @@ impl Pad {
             }
         };
 
-        let mut on_strip = [None; 3];
+        let mut on_strip = [None; 4];
         let mut free = Vec::new();
         for &touch in &self.touches {
             match self.strip_at(touch, widths) {
@@ -377,14 +382,13 @@ impl Pad {
                 None => free.push(touch),
             }
         }
-        for i in 0..3 {
-            if let Some(width) = widths[i] {
-                approach(&mut self.reach[i], reach(width), 18.0, 0.03);
-            }
+        for i in 0..4 {
+            let target = reach(widths[i].unwrap_or(8.0));
+            approach(&mut self.reach[i], target, 18.0, 0.03);
         }
         for edge in EDGES {
             let i = edge as usize;
-            let bar = self.bar(edge, widths);
+            let bar = self.bar(edge);
             if let Some(touch) = on_strip[i] {
                 let (from, to) = bar.ends();
                 let target = ((bar.along(touch) - from) / (to - from)).clamp(0.0, 1.0);
@@ -483,24 +487,33 @@ impl Pad {
             }
         }
         let to_pad = self.to_pad(scale, offset);
-        for edge in EDGES {
+        let mut order = EDGES;
+        order.sort_by_key(|&edge| edge == selected);
+        let mut drawn = Vec::new();
+        for edge in order {
             let i = edge as usize;
-            if widths[i].is_none() {
-                continue;
-            }
-            let bar = self.bar(edge, widths);
+            let on = widths[i].is_some();
+            let bar = self.bar(edge);
             let (from, to) = bar.ends();
             let spot = from + (to - from) * self.spot[i];
-            if self.lit[i] > 0.0 {
+            let lit = if on { self.lit[i] } else { 0.0 };
+            if lit > 0.0 {
                 let (x, y) = bar.at(spot);
                 let (center, size) = look(x, y, 0.0);
-                let strength = 0.34 * self.lit[i];
+                let strength = 0.34 * lit;
                 raster.glow(center, 20.0 * size, squash, light, strength, &self.top);
             }
+            let idle = match (on, edge == selected) {
+                (true, true) => 0.95,
+                (true, false) => 0.45,
+                (false, true) => 0.5,
+                (false, false) => 0.16,
+            };
             let look = BarLook {
                 spot,
-                lit: self.lit[i],
-                idle: if edge == selected { 0.95 } else { 0.45 },
+                lit,
+                idle,
+                has_groove: on,
                 line: rgb(colors.line),
                 light,
                 groove: rgb(colors.groove),
@@ -508,7 +521,11 @@ impl Pad {
             let (x, y) = (bar.half.0 + HALO, bar.half.1 + HALO);
             let corners = [(-x, -y), (x, -y), (x, y), (-x, y)]
                 .map(|(x, y)| to_pixels(self.project(bar.middle.0 + x, bar.middle.1 + y, 0.0)));
-            raster.bar(&bar, &look, corners, &to_pad);
+            let under = if on { &drawn[..] } else { &[] };
+            raster.bar(&bar, &look, under, corners, &to_pad);
+            if on {
+                drawn.push(bar);
+            }
         }
 
         let idle = rgb(colors.dot);
@@ -583,6 +600,7 @@ struct BarLook {
     lit: f32,
     /// How visible the bar is without a finger.
     idle: f32,
+    has_groove: bool,
     line: Rgb,
     light: Rgb,
     groove: Rgb,
@@ -693,7 +711,14 @@ impl Raster<'_> {
 
     /// A strip's light, the dark groove around it, and a halo when it is lit.
     /// `corners` surround all of it.
-    fn bar(&mut self, bar: &Bar, look: &BarLook, corners: [Point; 4], to_pad: &Matrix) {
+    fn bar(
+        &mut self,
+        bar: &Bar,
+        look: &BarLook,
+        under: &[Bar],
+        corners: [Point; 4],
+        to_pad: &Matrix,
+    ) {
         let height = self.pixels.len() / self.width;
         let range = |values: [f32; 4], limit: usize| {
             let low = values.into_iter().fold(f32::MAX, f32::min).max(0.0);
@@ -721,12 +746,32 @@ impl Raster<'_> {
                 let below = bar.distance(to_pad.apply((px, py + 1.0))) - distance;
                 let step = right.hypot(below).max(0.01);
                 let cover = |distance: f32| (0.5 - distance / step).clamp(0.0, 1.0);
-                blend(pixel, look.groove, cover(distance - 0.6));
+                // In the shared area, every second 3 mm diagonal stripe stays skipped.
+                let shared = under
+                    .iter()
+                    .map(|other| cover(other.distance(place)))
+                    .fold(0.0_f32, f32::max);
+                let stripe = if shared > 0.0 {
+                    let t = (place.0 + place.1) / (3.0 * std::f32::consts::SQRT_2);
+                    let into_kept = 3.0 * (0.5 - ((t + 0.5).rem_euclid(2.0) - 1.0).abs());
+                    (0.5 + into_kept / step).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                let show = 1.0 - shared * (1.0 - stripe);
+                if show == 0.0 {
+                    continue;
+                }
+                let mut over = *pixel;
+                if look.has_groove {
+                    blend(&mut over, look.groove, cover(distance - 0.6));
+                }
                 let from_spot = (bar.along(place) - look.spot).abs() / LIGHT_REACH;
                 let near = look.lit * ((1.0 - from_spot) / 0.7).clamp(0.0, 1.0);
                 let color = mix(look.line, look.light, near);
                 let alpha = look.idle + (1.0 - look.idle) * near;
-                blend(pixel, color, alpha * cover(distance));
+                blend(&mut over, color, alpha * cover(distance));
+                blend(pixel, rgb(over), show);
             }
         }
     }
@@ -755,7 +800,7 @@ impl Raster<'_> {
 mod tests {
     use super::*;
 
-    const WIDTHS: Widths = [Some(8.0); 3];
+    const WIDTHS: Widths = [Some(8.0); 4];
 
     fn touch(x: f64, y: f64) -> Contact {
         Contact { id: 0, x, y }
@@ -778,7 +823,7 @@ mod tests {
         let highest = pad.dots.iter().max_by(|a, b| a.height.total_cmp(&b.height));
         let highest = highest.unwrap();
         assert!((highest.x - 60.0).hypot(highest.y - 30.0) < DOT_SPACING);
-        assert_eq!(pad.lit, [0.0; 3]);
+        assert_eq!(pad.lit, [0.0; 4]);
 
         pad.touch(&[]);
         settle(&mut pad, &WIDTHS);
@@ -791,6 +836,7 @@ mod tests {
             (touch(4.0, 36.0), Edge::Left, 0.5),
             (touch(113.0, 1.0), Edge::Right, 0.0),
             (touch(108.5, 68.0), Edge::Bottom, 1.0),
+            (touch(58.5, 2.0), Edge::Top, 0.5),
         ] {
             let mut pad = Pad::new((117.0, 72.0), &WIDTHS);
             pad.touch(&[contact]);
@@ -805,7 +851,7 @@ mod tests {
     fn an_edge_that_is_off_acts_like_the_rest_of_the_pad() {
         let mut pad = Pad::new((117.0, 72.0), &WIDTHS);
         pad.touch(&[touch(4.0, 36.0)]);
-        settle(&mut pad, &[None, Some(8.0), Some(8.0)]);
+        settle(&mut pad, &[None, Some(8.0), Some(8.0), Some(8.0)]);
         assert!(!pad.is_lit(Edge::Left));
         assert!(pad.dots.iter().any(|d| d.height > 10.0));
     }
@@ -817,6 +863,7 @@ mod tests {
             (3.0, 30.0, Some(Edge::Left)),
             (114.0, 30.0, Some(Edge::Right)),
             (60.0, 69.0, Some(Edge::Bottom)),
+            (60.0, 3.0, Some(Edge::Top)),
             (60.0, 30.0, None),
         ] {
             assert_eq!(pad.hit(pad.project(x, y, 0.0), &WIDTHS), edge);
@@ -829,14 +876,27 @@ mod tests {
         let mut pad = Pad::new((117.0, 72.0), &WIDTHS);
         let mut last = 0.0;
         for width in 3..=30 {
-            let widths = [Some(8.0), Some(width as f32), Some(8.0)];
+            let widths = [Some(8.0), Some(width as f32), Some(8.0), Some(8.0)];
             assert!(pad.is_resizing(&widths));
             settle(&mut pad, &widths);
             assert!(!pad.is_resizing(&widths));
-            let bar = pad.bar(Edge::Right, &widths);
+            let bar = pad.bar(Edge::Right);
             assert!((bar.middle.0 + bar.half.0 - (117.0 - INSET)).abs() < 0.001);
             assert!(bar.half.0 > last);
             last = bar.half.0;
+        }
+    }
+
+    #[test]
+    fn a_wide_bar_does_not_shorten_another() {
+        let mut pad = Pad::new((117.0, 72.0), &WIDTHS);
+        let ends = |pad: &Pad| EDGES.map(|edge| pad.bar(edge).ends());
+        let before = ends(&pad);
+        for i in 0..4 {
+            let mut widths = WIDTHS;
+            widths[i] = Some(30.0);
+            settle(&mut pad, &widths);
+            assert_eq!(ends(&pad), before);
         }
     }
 

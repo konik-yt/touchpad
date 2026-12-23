@@ -45,6 +45,8 @@ struct State {
     scale: f32,
     /// When the last frame was drawn, or `None` while nothing moves.
     last_frame: Option<Instant>,
+    /// The width before a slider drag began, or `None` when not dragging.
+    dragging_from: Option<f64>,
 }
 
 thread_local!(static STATE: RefCell<Option<State>> = const { RefCell::new(None) });
@@ -77,6 +79,7 @@ pub fn run() -> Result<()> {
         pads,
         scale: 1.0,
         last_frame: None,
+        dragging_from: None,
     }));
 
     let window = create_window(light)?;
@@ -198,12 +201,17 @@ extern "system" fn on_message(
     };
     let redraw = |changed: Option<bool>| {
         if changed == Some(true) {
-            let resizing = with_state(|s| {
+            let start = with_state(|s| {
                 s.view.changed();
-                s.view.is_resizing()
+                // Setting a running timer again would put off its next frame.
+                let start = s.view.is_resizing() && s.last_frame.is_none();
+                if start {
+                    s.last_frame = Some(Instant::now());
+                }
+                start
             });
             render(window);
-            if resizing == Some(true) {
+            if start == Some(true) {
                 unsafe { SetTimer(Some(window), FRAME_TIMER, FRAME_MS, None) };
             }
         }
@@ -247,6 +255,9 @@ extern "system" fn on_message(
         WM_MOUSELEAVE => redraw(with_state(|s| s.view.hover.take().is_some())),
         WM_LBUTTONDOWN => {
             let hit = with_state(|s| s.on_press(point())).flatten();
+            if hit == Some(Id::Width) {
+                unsafe { SetCapture(window) };
+            }
             redraw(Some(true));
             if hit == Some(Id::Apps) {
                 choose_apps(window);
@@ -255,6 +266,15 @@ extern "system" fn on_message(
             }
             LRESULT(0)
         }
+        WM_LBUTTONUP => {
+            if with_state(|s| s.end_drag()) == Some(true) {
+                let _ = unsafe { ReleaseCapture() };
+                with_state(|s| s.on_move(point()));
+                redraw(Some(true));
+            }
+            LRESULT(0)
+        }
+        WM_CAPTURECHANGED => redraw(with_state(State::end_drag)),
         // Alt combinations arrive as system keys.
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             let key = VIRTUAL_KEY(wparam.0 as u16);
@@ -394,6 +414,14 @@ impl State {
     /// Returns whether the window has to be drawn again.
     fn on_move(&mut self, point: (f32, f32)) -> bool {
         let (x, y) = self.place(point);
+        if self.dragging_from.is_some() {
+            let width = self.view.width_at(x);
+            let edge = self.view.edge_mut();
+            let changed = edge.width_mm != width;
+            edge.width_mm = width;
+            self.view.hover = Some(Id::Width);
+            return changed;
+        }
         let hover = self.view.hit(x, y);
         let changed = hover != self.view.hover;
         self.view.hover = hover;
@@ -406,8 +434,24 @@ impl State {
         self.view.capturing = None;
         let id = self.view.hit(x, y)?;
         self.view.focus = id;
-        self.activate(id);
+        if id == Id::Width {
+            self.dragging_from = Some(self.view.edge().width_mm);
+            self.view.edge_mut().width_mm = self.view.width_at(x);
+        } else {
+            self.activate(id);
+        }
         Some(id)
+    }
+
+    fn end_drag(&mut self) -> bool {
+        let Some(from) = self.dragging_from.take() else {
+            return false;
+        };
+        self.view.hover = None;
+        if self.view.edge().width_mm != from {
+            self.save();
+        }
+        true
     }
 
     fn on_key(&mut self, key: VIRTUAL_KEY) -> Key {
@@ -418,6 +462,10 @@ impl State {
         if is_held(VK_MENU) {
             return Key::Unused;
         }
+        // Keys could select another edge, and the drag would change that one.
+        if self.dragging_from.is_some() {
+            return Key::Used;
+        }
         let focus = self.view.focus;
         match key {
             VK_TAB if self.view.show_focus => {
@@ -425,6 +473,15 @@ impl State {
             }
             // The first press only shows where the focus is.
             VK_TAB => {}
+            VK_UP | VK_RIGHT | VK_DOWN | VK_LEFT
+                if focus == Id::Width && self.view.place(Id::Width).is_some() =>
+            {
+                let next = self.view.next_width(matches!(key, VK_UP | VK_RIGHT));
+                if next != self.view.edge().width_mm {
+                    self.view.edge_mut().width_mm = next;
+                    self.save();
+                }
+            }
             VK_UP | VK_RIGHT | VK_DOWN | VK_LEFT => {
                 let back = matches!(key, VK_UP | VK_LEFT);
                 let row = matches!(key, VK_UP | VK_DOWN);
@@ -486,11 +543,11 @@ impl State {
                 self.view.capturing = Some(id);
                 return;
             }
-            Id::Apps | Id::Close => return,
+            Id::Apps | Id::Close | Id::Width => return,
             Id::Screen(screen) => config.brightness_screen = screen,
             Id::LevelBar => config.level_bar ^= true,
             Id::Startup => config.start_with_windows ^= true,
-            Id::Width(_) | Id::Direction(_) => self.view.choose(id),
+            Id::Direction(reversed) => self.view.edge_mut().reversed = reversed,
             Id::Action(action) => {
                 let edge = self.view.edge_mut();
                 edge.action = action;
