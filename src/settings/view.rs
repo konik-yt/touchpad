@@ -27,9 +27,8 @@ pub const FONT_FILES: [&[u8]; 2] = [
 
 const LABEL: Point = (150.0, 44.0);
 
-/// The choices for the strip width. The settings file can hold
-/// other values, and then none of them is chosen.
-const WIDTHS_MM: [f64; 6] = [3.0, 6.0, 8.0, 12.0, 16.0, 24.0];
+const SLIDER: Rect = rect(440.0, 456.0, 256.0, 30.0);
+const KNOB: f32 = 18.0;
 /// The actions are in rows of this many.
 const COLUMNS: usize = 4;
 
@@ -37,8 +36,7 @@ const COLUMNS: usize = 4;
 pub enum Id {
     Edge(Edge),
     Action(Action),
-    /// The position in `WIDTHS_MM`.
-    Width(usize),
+    Width,
     /// Whether the direction is reversed.
     Direction(bool),
     Forward,
@@ -196,13 +194,23 @@ impl View {
         self.config.edge_mut(self.selected)
     }
 
-    /// Takes over the width or direction of a button.
-    pub fn choose(&mut self, id: Id) {
-        let edge = self.edge_mut();
-        match id {
-            Id::Width(i) => edge.width_mm = WIDTHS_MM[i],
-            Id::Direction(reversed) => edge.reversed = reversed,
-            _ => {}
+    pub fn knob(&self, width: f64) -> Point {
+        let share = ((width - 3.0) / 27.0).clamp(0.0, 1.0) as f32;
+        let x = SLIDER.x + KNOB / 2.0 + share * (SLIDER.w - KNOB);
+        (x, SLIDER.y + SLIDER.h / 2.0)
+    }
+
+    pub fn width_at(&self, x: f32) -> f64 {
+        let share = ((x - SLIDER.x - KNOB / 2.0) / (SLIDER.w - KNOB)).clamp(0.0, 1.0);
+        (3.0 + f64::from(share) * 27.0).round()
+    }
+
+    pub fn next_width(&self, up: bool) -> f64 {
+        let w = self.edge().width_mm;
+        if up {
+            (w + 1.0).floor().min(30.0)
+        } else {
+            (w - 1.0).ceil().max(3.0)
         }
     }
 
@@ -226,10 +234,8 @@ impl View {
                 all.push((Id::Action(action), rect(x, y, 92.0, 66.0)));
             }
             let action = self.edge().action;
-            // Each row is level with a row of actions.
             if action != Action::Off {
-                let small = |i: usize| rect(498.0 + i as f32 * 34.0, 446.0, 28.0, 38.0);
-                all.extend((0..WIDTHS_MM.len()).map(|i| (Id::Width(i), small(i))));
+                all.push((Id::Width, SLIDER));
             }
             if action == Action::Shortcuts {
                 let mut keys = [Id::Forward, Id::Back];
@@ -292,7 +298,6 @@ impl View {
         match id {
             Id::Edge(edge) => self.selected == edge,
             Id::Action(action) => self.edge().action == action,
-            Id::Width(i) => self.edge().width_mm == WIDTHS_MM[i],
             Id::Direction(reversed) => self.edge().reversed == reversed,
             Id::General => self.general,
             Id::Screen(screen) => self.config.brightness_screen == screen,
@@ -402,11 +407,11 @@ impl View {
         if self.general {
             heading("Brightness changes", 40.0, 430.0, 18.0);
             heading("Gestures are off in", 380.0, 430.0, 18.0);
-        }
-        for (id, place) in &controls {
-            if *id == Id::Width(0) {
-                heading("Width", 440.0, place.y, place.h);
-            }
+        } else if self.edge().action != Action::Off {
+            let place = rect(440.0, 434.0, 256.0, 18.0);
+            p.text("Width", BOLD, 13.0, Align::Left, place, colors.text);
+            let value = format!("{} mm", self.edge().width_mm);
+            p.text(&value, BOLD, 13.0, Align::Right, place, colors.text);
         }
         if !self.general && self.edge().action == Action::Off {
             for (text, y) in [
@@ -473,11 +478,15 @@ impl View {
                 let name = rect(x, place.y + 41.0, place.w - 11.0, 16.0);
                 p.text(action_name(action), BOLD, 11.5, Align::Left, name, color);
             }
-            Id::Width(i) => {
-                let color = p.button(place, 10.0, self.is_chosen(id), hover);
-                let w = WIDTHS_MM[i] as f32 * 0.85;
-                let strip = rect(place.x + (place.w - w) / 2.0, place.y + 8.0, w, 22.0);
-                p.fill(strip, (w / 2.0).min(2.0), color);
+            Id::Width => {
+                let c = p.colors;
+                let knob = self.knob(edge.width_mm);
+                let track_y = place.y + (place.h - 6.0) / 2.0;
+                let rest = if hover { c.hover } else { c.control };
+                p.fill(rect(place.x, track_y, place.w, 6.0), 3.0, rest);
+                p.fill(rect(place.x, track_y, knob.0 - place.x, 6.0), 3.0, c.text);
+                let r = KNOB / 2.0;
+                p.fill(rect(knob.0 - r, knob.1 - r, KNOB, KNOB), r, c.text);
             }
             Id::Direction(reversed) => {
                 let chosen = self.is_chosen(id);
@@ -802,19 +811,44 @@ mod tests {
     #[test]
     fn the_defaults_are_among_the_choices() {
         let view = view();
-        for group in [Id::Width(0), Id::Direction(false)] {
-            let controls = view.controls().into_iter().map(|(id, _)| id);
-            let chosen = controls.filter(|&id| same_group(id, group) && view.is_chosen(id));
-            assert_eq!(chosen.count(), 1, "{group:?}");
-        }
+        let controls = view.controls().into_iter().map(|(id, _)| id);
+        let chosen =
+            controls.filter(|&id| same_group(id, Id::Direction(false)) && view.is_chosen(id));
+        assert_eq!(chosen.count(), 1);
     }
 
     #[test]
     fn every_choice_is_allowed_in_the_file() {
-        for width in WIDTHS_MM {
+        for width in 3..=30 {
             let mut config = Config::default();
-            config.left.width_mm = width;
+            config.left.width_mm = f64::from(width);
             assert_eq!(config.left.check("left"), Ok(()), "{width} mm");
+        }
+    }
+
+    #[test]
+    fn the_slider_covers_every_width() {
+        let view = view();
+        let place = view.place(Id::Width).unwrap();
+        assert_eq!(view.width_at(place.x - 50.0), 3.0);
+        assert_eq!(view.width_at(place.x + place.w + 50.0), 30.0);
+        for mm in 3..=30 {
+            let x = view.knob(f64::from(mm)).0;
+            assert_eq!(view.width_at(x), f64::from(mm));
+        }
+    }
+
+    #[test]
+    fn arrow_keys_go_to_the_next_whole_width() {
+        let mut view = view();
+        for (width, down, up) in [
+            (8.0, 7.0, 9.0),
+            (8.5, 8.0, 9.0),
+            (3.0, 3.0, 4.0),
+            (30.0, 29.0, 30.0),
+        ] {
+            view.config.left.width_mm = width;
+            assert_eq!((view.next_width(false), view.next_width(true)), (down, up));
         }
     }
 
@@ -870,7 +904,7 @@ mod tests {
         };
         keys.capturing = Some(Id::Forward);
         keys.show_focus = true;
-        keys.focus = Id::Width(1);
+        keys.focus = Id::Width;
         keys.problem = Some("The settings file was edited and has a mistake.".into());
         press(&mut keys, 60.0, 68.0);
         let mut widths = light(true);
