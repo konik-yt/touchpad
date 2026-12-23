@@ -326,11 +326,14 @@ impl View {
     pub fn next_choice(&self, back: bool, row: bool) -> Id {
         let mut choices: Vec<_> = self.controls().into_iter().map(|(id, _)| id).collect();
         choices.retain(|id| same_group(*id, self.focus));
-        let now = choices.iter().position(|id| *id == self.focus);
+        // An edit of the settings file can hide the control with the focus.
+        let Some(now) = choices.iter().position(|id| *id == self.focus) else {
+            return self.focus;
+        };
         let in_rows = matches!(self.focus, Id::Action(_));
         let step = if row && in_rows { COLUMNS } else { 1 };
         let step = if back { choices.len() - step } else { step };
-        now.map_or(self.focus, |i| choices[(i + step) % choices.len()])
+        choices[(now + step) % choices.len()]
     }
 
     fn colors(&self) -> &'static Colors {
@@ -850,6 +853,16 @@ mod tests {
             view.config.left.width_mm = width;
             assert_eq!((view.next_width(false), view.next_width(true)), (down, up));
         }
+    }
+
+    #[test]
+    fn arrow_keys_leave_a_hidden_slider_alone() {
+        let mut view = view();
+        view.focus = Id::Width;
+        view.config.left.action = Action::Off;
+        assert!(view.place(Id::Width).is_none());
+        assert_eq!(view.next_choice(true, false), Id::Width);
+        assert_eq!(view.next_choice(false, false), Id::Width);
     }
 
     #[test]

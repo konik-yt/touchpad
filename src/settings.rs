@@ -201,12 +201,17 @@ extern "system" fn on_message(
     };
     let redraw = |changed: Option<bool>| {
         if changed == Some(true) {
-            let resizing = with_state(|s| {
+            let start = with_state(|s| {
                 s.view.changed();
-                s.view.is_resizing()
+                // Setting a running timer again would put off its next frame.
+                let start = s.view.is_resizing() && s.last_frame.is_none();
+                if start {
+                    s.last_frame = Some(Instant::now());
+                }
+                start
             });
             render(window);
-            if resizing == Some(true) {
+            if start == Some(true) {
                 unsafe { SetTimer(Some(window), FRAME_TIMER, FRAME_MS, None) };
             }
         }
@@ -468,7 +473,9 @@ impl State {
             }
             // The first press only shows where the focus is.
             VK_TAB => {}
-            VK_UP | VK_RIGHT | VK_DOWN | VK_LEFT if focus == Id::Width => {
+            VK_UP | VK_RIGHT | VK_DOWN | VK_LEFT
+                if focus == Id::Width && self.view.place(Id::Width).is_some() =>
+            {
                 let next = self.view.next_width(matches!(key, VK_UP | VK_RIGHT));
                 if next != self.view.edge().width_mm {
                     self.view.edge_mut().width_mm = next;
