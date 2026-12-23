@@ -9,6 +9,9 @@ import sys
 
 # A click belongs to the last touch that ended at most this long before it.
 CLICK_AFTER_MS = 1000
+# Windows can hold a tap's click until the next finger lands. A click this soon after a
+# landing belongs to the touch before, because no tap is this short.
+LANDING_MS = 30
 
 
 def read(path):
@@ -27,7 +30,6 @@ def read(path):
                 steps.append({"name": rest[1], "touches": [], "keys": 0, "loose": [], "moves": 0})
                 continue
             step = steps[-1]
-            last = step["touches"][-1] if step["touches"] else None
             if kind == "key":
                 step["keys"] += 1
             elif kind == "touch":
@@ -61,11 +63,48 @@ def read(path):
                         "at": at, "made": int(rest[1]), "button": rest[2][:-5],
                         "flags": rest[5], "extra": rest[6], "blocked": rest[7] == "1",
                     }
-                    near = last and at - last["up"] < CLICK_AFTER_MS
-                    (last["events"] if near else step["loose"]).append(event)
-            elif kind == "click" and last:
-                last["clicks"] += 1
+                    owner = owner_of(step["touches"], at, touch)
+                    (owner["events"] if owner else step["loose"]).append(event)
+            elif kind == "click":
+                owner = owner_of(step["touches"], at, touch)
+                if owner:
+                    owner["clicks"] += 1
     return size, steps
+
+
+def owner_of(touches, at, current):
+    """Returns the touch that made a click, or None."""
+    if current and not current["pressed"] and at - current["down"] < LANDING_MS:
+        touches = touches[:-1]
+    if touches and at - touches[-1]["up"] < CLICK_AFTER_MS:
+        return touches[-1]
+    return None
+
+
+def is_tap(touch):
+    return (
+        touch["up"] - touch["down"] < 300 and touch["travel"] < 2 and touch["fingers"] == 1
+        and not touch["pressed"] and not touch["palm"]
+    )
+
+
+def print_bands(size, steps):
+    """Shows how close to each edge Windows still turns a tap into a click."""
+    print("Taps that made a click, by distance from the nearest edge")
+    bands = [0, 0.5, 1, 2, 4, 8, 12]
+    print("        " + "".join(f"{f'{low}+ mm':>10}" for low in bands))
+    counts = collections.defaultdict(lambda: [0, 0])
+    for touch in (t for step in steps for t in step["touches"] if is_tap(t)):
+        x, y = touch["start"]
+        distance, edge = min(
+            (x, "left"), (size[0] - x, "right"), (y, "top"), (size[1] - y, "bottom")
+        )
+        count = counts[edge, max(b for b in bands if b <= max(distance, 0))]
+        count[0] += bool(touch["events"])
+        count[1] += 1
+    for edge in ("left", "right", "top", "bottom"):
+        cells = (counts[edge, band] for band in bands)
+        print(f"{edge:8}" + "".join(f"{f'{a} of {b}' if b else '':>10}" for a, b in cells))
 
 
 def spread(values, digits=0):
@@ -110,6 +149,8 @@ def main():
             f"keys {step['keys']}, pointer moves {step['moves']}, "
             f"clicks without a touch {len(step['loose'])}"
         )
+    print()
+    print_bands((width, height), steps)
 
 
 main()
