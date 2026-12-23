@@ -592,7 +592,6 @@ impl Config {
     }
 
     /// `None` removes the change of a program. In the normal setup it means off.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the settings window uses it"))]
     pub fn set_tap(&mut self, app: Option<usize>, spot: Spot, action: Option<TapAction>) {
         match app {
             None => self.taps.0[spot_index(spot)] = action.unwrap_or_default(),
@@ -648,6 +647,12 @@ impl Config {
             self.apps.iter().position(same)
         });
         found.or(plain)
+    }
+
+    /// What the app reads after these settings are written to a new file.
+    #[cfg(test)]
+    pub fn round_trip(&self) -> Result<Self, String> {
+        Self::parse(&self.write(DEFAULT_FILE)?)
     }
 
     /// Puts these settings into the text of a settings file. Comments stay.

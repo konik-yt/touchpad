@@ -1,15 +1,21 @@
 //! The touchpad in the settings window: a slab with dots that rise under a
-//! finger, and a light in each edge strip.
+//! finger, a light in each edge strip and a round spot in each corner.
 //!
-//! The slab is drawn once and kept. Only the dots and lights are drawn for each
-//! frame, straight into the pixels, because there are about a thousand of them.
+//! The slab is drawn once and kept. Only the dots, lights and spots are drawn for
+//! each frame, straight into the pixels, because there are about a thousand dots.
 
 use std::f32::consts::PI;
 
-use crate::canvas::{Canvas, Point};
-use crate::gesture::{Contact, Edge};
+use crate::canvas::{Canvas, Point, Rect};
+use crate::gesture::{Contact, Corner, Edge, Spot};
 
 pub const EDGES: [Edge; 4] = [Edge::Left, Edge::Right, Edge::Bottom, Edge::Top];
+pub const CORNERS: [Corner; 4] = [
+    Corner::TopLeft,
+    Corner::TopRight,
+    Corner::BottomLeft,
+    Corner::BottomRight,
+];
 
 /// How far the pad is turned and tilted, in radians.
 const TURN: f32 = 0.628;
@@ -34,6 +40,11 @@ const INSET: f32 = 1.6;
 const BAR_END: f32 = 11.0;
 const LIGHT_REACH: f32 = 16.0;
 const HALO: f32 = 5.0;
+/// How far the middle of a corner spot is from both sides, and its radius.
+const SPOT_INSET: f32 = 4.5;
+const SPOT_RADIUS: f32 = 3.0;
+/// A click this far beside a spot still finds it.
+const SPOT_REACH: f32 = 2.0;
 
 /// The space for the pad in the window, in pixels at 100% scaling.
 const CENTER: Point = (360.0, 202.0);
@@ -55,6 +66,14 @@ pub struct PadColors {
 
 /// The width of each strip in the order of `EDGES`. An edge that is off has none.
 pub type Widths = [Option<f32>; 4];
+
+/// What the settings put on the pad.
+pub struct Shown {
+    pub widths: Widths,
+    /// Which corners have an action, in the order of `CORNERS`.
+    pub taps: [bool; 4],
+    pub selected: Spot,
+}
 
 struct Dot {
     x: f32,
@@ -126,10 +145,9 @@ fn reach(width: f32) -> f32 {
     }
 }
 
-/// Where the line to a label starts and bends.
+/// Where the line to a label starts, and to which side of the pad it goes.
 pub struct Callout {
     pub start: Point,
-    pub bend: Point,
     pub to_right: bool,
 }
 
@@ -286,11 +304,72 @@ impl Pad {
         [x, self.width - x, self.height - y, y]
     }
 
-    /// Whether a strip's light takes the place of a dot.
-    fn is_covered(&self, point: Point, widths: &Widths) -> bool {
+    fn spot_middle(&self, corner: Corner) -> Point {
+        let (near, far_x, far_y) = (
+            SPOT_INSET,
+            self.width - SPOT_INSET,
+            self.height - SPOT_INSET,
+        );
+        match corner {
+            Corner::TopLeft => (near, near),
+            Corner::TopRight => (far_x, near),
+            Corner::BottomLeft => (near, far_y),
+            Corner::BottomRight => (far_x, far_y),
+        }
+    }
+
+    /// A corner spot is a bar that is as long as it is wide.
+    fn spot_bar(&self, corner: Corner) -> Bar {
+        Bar {
+            middle: self.spot_middle(corner),
+            half: (SPOT_RADIUS, SPOT_RADIUS),
+            radius: SPOT_RADIUS,
+            upright: false,
+        }
+    }
+
+    /// Where the middle of a corner spot is in the window.
+    pub fn spot_center(&self, corner: Corner) -> Point {
+        let (x, y) = self.spot_middle(corner);
+        self.project(x, y, 0.0)
+    }
+
+    /// The smallest box in the window around a corner spot.
+    pub fn spot_box(&self, corner: Corner) -> Rect {
+        let (x, y) = self.spot_middle(corner);
+        let (mut low, mut high) = ((f32::MAX, f32::MAX), (f32::MIN, f32::MIN));
+        for i in 0..32 {
+            let (sin, cos) = (i as f32 * PI / 16.0).sin_cos();
+            let point = self.project(x + SPOT_RADIUS * cos, y + SPOT_RADIUS * sin, 0.0);
+            low = (low.0.min(point.0), low.1.min(point.1));
+            high = (high.0.max(point.0), high.1.max(point.1));
+        }
+        Rect {
+            x: low.0,
+            y: low.1,
+            w: high.0 - low.0,
+            h: high.1 - low.1,
+        }
+    }
+
+    /// The corner spot at a point in the window, or just beside it.
+    pub fn corner_at(&self, point: Point) -> Option<Corner> {
+        let place = self.to_pad(1.0, 0.0).apply(point);
+        CORNERS.into_iter().find(|&corner| {
+            let (x, y) = self.spot_middle(corner);
+            (place.0 - x).hypot(place.1 - y) <= SPOT_RADIUS + SPOT_REACH
+        })
+    }
+
+    /// Whether a strip's light or a corner spot takes the place of a dot.
+    fn is_covered(&self, point: Point, widths: &Widths, taps: [bool; 4]) -> bool {
         EDGES
             .into_iter()
             .any(|edge| widths[edge as usize].is_some() && self.bar(edge).distance(point) < 0.9)
+            || CORNERS
+                .into_iter()
+                .zip(taps)
+                .any(|(corner, on)| on && self.spot_bar(corner).distance(point) < 0.9)
     }
 
     /// The strip that a point on the pad belongs to.
@@ -320,7 +399,7 @@ impl Pad {
         })
     }
 
-    /// The line leaves the pad at a right angle to the strip.
+    /// The line to the label of a strip starts in its middle.
     pub fn callout(&self, edge: Edge) -> Callout {
         let (w, h) = (self.width, self.height);
         let beyond = |mm: f32| {
@@ -332,13 +411,9 @@ impl Pad {
             };
             self.project(x, y, 0.0)
         };
-        let (a, b) = (beyond(0.0), beyond(12.0));
-        let length = (b.0 - a.0).hypot(b.1 - a.1);
-        let share = 36.0 / length;
         Callout {
             start: beyond(-INSET),
-            bend: (a.0 + (b.0 - a.0) * share, a.1 + (b.1 - a.1) * share),
-            to_right: b.0 > a.0,
+            to_right: beyond(12.0).0 > beyond(0.0).0,
         }
     }
 
@@ -456,17 +531,17 @@ impl Pad {
         self.top = cover(w, h, &top);
     }
 
-    /// Draws the dots and lights over the slab from `draw_still`, which has to
-    /// be drawn with the same scale and offset.
+    /// Draws the dots, lights and corner spots over the slab from `draw_still`,
+    /// which has to be drawn with the same scale and offset.
     pub fn draw_moving(
         &self,
         canvas: &mut Canvas,
-        widths: &Widths,
-        selected: Edge,
+        shown: &Shown,
         scale: f32,
         offset: f32,
         colors: &PadColors,
     ) {
+        let (widths, taps, selected) = (&shown.widths, shown.taps, shown.selected);
         let to_pixels = |(x, y): Point| ((x + offset) * scale, (y + offset) * scale);
         let look = |x: f32, y: f32, z: f32| {
             let (point, size) = self.look(self.place(x, y, z));
@@ -488,7 +563,7 @@ impl Pad {
         }
         let to_pad = self.to_pad(scale, offset);
         let mut order = EDGES;
-        order.sort_by_key(|&edge| edge == selected);
+        order.sort_by_key(|&edge| selected == Spot::Edge(edge));
         let mut drawn = Vec::new();
         for edge in order {
             let i = edge as usize;
@@ -503,7 +578,7 @@ impl Pad {
                 let strength = 0.34 * lit;
                 raster.glow(center, 20.0 * size, squash, light, strength, &self.top);
             }
-            let idle = match (on, edge == selected) {
+            let idle = match (on, selected == Spot::Edge(edge)) {
                 (true, true) => 0.95,
                 (true, false) => 0.45,
                 (false, true) => 0.5,
@@ -528,9 +603,34 @@ impl Pad {
             }
         }
 
+        // After the bars, so that a spot is on top of a bar that reaches it.
+        for (corner, on) in CORNERS.into_iter().zip(taps) {
+            let bar = self.spot_bar(corner);
+            let idle = match (on, selected == Spot::Corner(corner)) {
+                (_, true) => 0.95,
+                (true, false) => 0.45,
+                (false, false) => 0.16,
+            };
+            let look = BarLook {
+                spot: 0.0,
+                lit: 0.0,
+                idle,
+                has_groove: on,
+                line: rgb(colors.line),
+                light,
+                groove: rgb(colors.groove),
+            };
+            let reach = SPOT_RADIUS + HALO;
+            let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(x, y)| {
+                let (x, y) = (bar.middle.0 + x * reach, bar.middle.1 + y * reach);
+                to_pixels(self.project(x, y, 0.0))
+            });
+            raster.bar(&bar, &look, &[], corners, &to_pad);
+        }
+
         let idle = rgb(colors.dot);
         for dot in &self.dots {
-            if self.is_covered((dot.x, dot.y), widths) {
+            if self.is_covered((dot.x, dot.y), widths, taps) {
                 continue;
             }
             let (ground, size) = look(dot.x, dot.y, 0.0);
@@ -869,6 +969,41 @@ mod tests {
             assert_eq!(pad.hit(pad.project(x, y, 0.0), &WIDTHS), edge);
         }
         assert_eq!(pad.hit((5.0, 5.0), &WIDTHS), None);
+    }
+
+    #[test]
+    fn a_click_finds_a_corner_only_on_its_spot_or_just_beside_it() {
+        let pad = Pad::new((117.0, 72.0), &WIDTHS);
+        for corner in CORNERS {
+            let (x, y) = pad.spot_middle(corner);
+            let at = |dx: f32, dy: f32| pad.corner_at(pad.project(x + dx, y + dy, 0.0));
+            for (dx, dy) in [(0.0, 0.0), (4.9, 0.0), (-4.9, 0.0), (0.0, 4.9), (0.0, -4.9)] {
+                assert_eq!(at(dx, dy), Some(corner), "{dx} {dy}");
+            }
+            for (dx, dy) in [(5.2, 0.0), (-5.2, 0.0), (0.0, 5.2), (0.0, -5.2), (4.0, 4.0)] {
+                assert_eq!(at(dx, dy), None, "{dx} {dy}");
+            }
+        }
+        // Beside the spot, the bar is still easy to hit.
+        let beside = pad.project(3.0, 10.5, 0.0);
+        assert_eq!(pad.corner_at(beside), None);
+        assert_eq!(pad.hit(beside, &WIDTHS), Some(Edge::Left));
+    }
+
+    #[test]
+    fn no_bar_touches_a_corner_spot() {
+        for size in [(117.0, 72.0), (90.0, 60.0), (170.0, 110.0)] {
+            let mut pad = Pad::new(size, &WIDTHS);
+            for width in 3..=30 {
+                settle(&mut pad, &[Some(width as f32); 4]);
+                for corner in CORNERS {
+                    for edge in EDGES {
+                        let gap = pad.bar(edge).distance(pad.spot_middle(corner));
+                        assert!(gap > SPOT_RADIUS + 0.6, "{size:?} {width} {corner:?}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
