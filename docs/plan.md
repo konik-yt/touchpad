@@ -4,7 +4,7 @@ Status: approved. Stages 1 to 4 are done. Stage 5 is ready, and the release is n
 
 ## What it does
 
-A Windows tray app, written in Rust. Sliding one finger along any of the four edges of the touchpad controls something.
+A Windows tray app, written in Rust. Sliding one finger along any of the four edges of the touchpad controls something. A single tap on an edge or a corner can run an action.
 
 | Edge | Default action | Direction |
 | --- | --- | --- |
@@ -13,7 +13,7 @@ A Windows tray app, written in Rust. Sliding one finger along any of the four ed
 | Bottom | Video position, scaled to the length of the video | Right goes forward |
 | Top | Off | Right goes forward |
 
-It supports Windows 10 and 11 laptops with a Precision Touchpad. On any other touchpad it says the touchpad is not supported.
+Every tap starts off, so an update changes nothing until the user chooses an action. It supports Windows 10 and 11 laptops with a Precision Touchpad. On any other touchpad it says the touchpad is not supported.
 
 ## Gesture rules
 
@@ -30,19 +30,32 @@ It supports Windows 10 and 11 laptops with a Precision Touchpad. On any other to
 11. If no player shares its length with Windows, video seek sends one arrow key press per 8 mm to the active window. In a browser with no player, the video is still loading, so the slide waits for it and sends no keys.
 12. Previous or next track fires once per slide. If the player has no such track, a message says so. The key is still pressed, in case the player reports it wrongly.
 
+## Tap rules
+
+1. A tap is one finger that lifts within 250 ms and moves less than 2 mm. The pad is not pressed down.
+2. A tap within 12 mm of two edges belongs to that corner. A tap within 12 mm of one edge belongs to that edge. The zone does not depend on the width of the slide strip, and works when the slide is off.
+3. A corner decides even if it is off. Its taps then click, and do not go to an edge.
+4. The actions are mute, play or pause, next track, previous track, a keyboard shortcut and off. The action runs when the finger lifts. It does not wait for the click.
+5. A tap with an action never clicks. A tap without one clicks as it does without the app. Pressing the pad down always clicks.
+6. A second finger, a palm, pause, a program where gestures are off and a held mouse button leave the tap alone. Windows can still hold the button of the click before when the next finger lands, so a held button does not count for a finger that lands within 250 ms of the last lift.
+7. Mute shows the level bar for one second.
+
+A click can arrive just before the report of the lift, or only after the next finger lands. The app blocks a click that arrives while the finger can still tap an action, or within 150 ms after the lift. A click within 30 ms after a landing belongs to the tap before. The button release that belongs to a blocked press is blocked too. These numbers come from a recording of one touchpad.
+
 ## Settings
 
 - Each edge has an action, sensitivity, strip width and direction.
-- Each program can change these for its own edges. It changes only what it sets, and the rest follows the normal setup, so a later change of the normal setup reaches it.
+- Each edge and corner has a tap action.
+- Each program can change these for its own edges and corners. It changes only what it sets, and the rest follows the normal setup, so a later change of the normal setup reaches it.
 - The actions are volume, brightness, video seek, previous or next track, scroll, zoom, a custom pair of keyboard shortcuts, and off.
 - Brightness can control the laptop screen, the external monitor or both. The default is the laptop screen. If no laptop screen is active, the app uses the external monitor.
 - The level bar can be turned off.
 - Each program can also turn gestures off. The list of programs starts empty, and an old `disabled_apps` list still works.
 - Start with Windows is on by default.
 
-The settings window shows a 3D touchpad covered in dots. The dots under a finger rise and turn green, and a strip lights up where it is touched. Clicking a strip or its label selects that edge. Tiles choose the action, a slider chooses the width, and buttons choose the direction. The sensitivity can be changed only in the settings file. The text uses Archivo Expanded, which is built into the `.exe` under the SIL Open Font License. Changes apply immediately. The window follows the Windows light or dark theme.
+The settings window shows a 3D touchpad covered in dots. The dots under a finger rise and turn green, and a strip lights up where it is touched. Clicking a strip, a corner spot or a label selects it. Slide and Tap switch between the two settings of an edge, and a corner has only taps. Tiles choose the action, a slider chooses the width, and buttons choose the direction. A tap shortcut is recorded by clicking the field with its keys. The sensitivity can be changed only in the settings file. The text uses Archivo Expanded, which is built into the `.exe` under the SIL Open Font License. Changes apply immediately. The window follows the Windows light or dark theme.
 
-A row of programs at the top of the window chooses what the settings are for. **All** is the normal setup, and each other button is one program with its icon. The selected program shows its name. Programs that do not fit leave the row from the end, except the selected one, and a `+3` button lists them. The plus button lists the programs that are open and adds one, and with a program selected it can also remove it. For a program, a line under the touchpad says whether the edge has a change, with an Undo button, and a switch turns gestures off in it, which makes the settings below faint. A choice that comes from the normal setup has a dashed outline, a width from the normal setup has a hollow knob, and an edge with a change has a green dot on the touchpad. Adding or removing a program saves the file at once.
+A row of programs at the top of the window chooses what the settings are for. **All** is the normal setup, and each other button is one program with its icon. The selected program shows its name. Programs that do not fit leave the row from the end, except the selected one, and a `+3` button lists them. The plus button lists the programs that are open and adds one, and with a program selected it can also remove it. For a program, a line under the touchpad says whether the open page has a change, with an Undo button, and a switch turns gestures off in it, which makes the settings below faint. A choice that comes from the normal setup has a dashed outline, a width from the normal setup has a hollow knob, and an edge or corner with a change has a green dot on the touchpad. Adding or removing a program saves the file at once.
 
 The tray menu has Settings, Pause and Quit.
 
@@ -66,6 +79,8 @@ The track action shows no level. It shows "No next track" or "No previous track"
 | --- | --- |
 | Touch input | Windows Raw Input delivers touchpad reports in the background. The app reads the touchpad's size from its HID descriptor, so distances are in millimetres on every laptop. |
 | Gesture recognizer | Plain Rust with no Windows calls. Touch positions go in and gesture events come out, so tests can replay recorded touches. |
+| Tap recognizer | `tap.rs`, also with no Windows calls. It follows one touch at a time and decides which clicks belong to it. |
+| Click blocking | A low-level mouse hook that drops the press and release of a tap's click. It is installed only while a tap needs it, and taken away if touch data stops. |
 | Cursor freeze | A low-level mouse hook that discards movement, active only during a slide. |
 | Volume | The Windows Core Audio API. |
 | Laptop brightness | The Windows WMI brightness call, on its own thread. |
@@ -135,6 +150,10 @@ Done when the downloaded `.exe` runs on this laptop and the speed limits pass ag
 ## Known limits
 
 - Gestures may not work while an app running as administrator is in front.
+- A tap within 12 mm of an edge or corner that has a tap action no longer clicks.
+- A click from a separate mouse while a finger can still tap an action, or within 150 ms after such a tap, is taken for the tap's click and lost.
+- The tap numbers come from one person and one touchpad, and real typing is not tested yet.
+- Under 1 mm from an edge, Windows ignores most taps itself. The app still sees them, so actions work there.
 - Store apps that share `ApplicationFrameHost.exe` count as one program.
 - Long videos move in big jumps. On this touchpad, 1 mm covers about 25 seconds of a 42 minute video. A lower sensitivity gives finer control.
 - A player that does not share its length, such as a live stream, gets arrow keys only if no other player is open. Otherwise the slide moves the other player.
