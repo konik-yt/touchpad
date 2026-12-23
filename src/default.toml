@@ -4,10 +4,6 @@
 # Which screen the brightness action changes: "laptop", "external" or "both".
 brightness_screen = "laptop"
 
-# Programs where gestures are off while they are in front.
-# Example: disabled_apps = ["game.exe", "photoshop.exe"]
-disabled_apps = []
-
 # Shows a bar on the screen while the volume, brightness or video position changes.
 level_bar = true
 
@@ -28,6 +24,20 @@ start_with_windows = true
 # "shortcuts" also needs the keys to press, for example:
 # forward = "Ctrl+Tab"         Sliding up or right
 # back = "Ctrl+Shift+Tab"      Sliding down or left
+#
+# A program can change what the edges do while it is in front. It has its own
+# [[apps]] entry with only its changes, and everything else follows the settings
+# below. The settings window writes these entries for you. Example:
+#
+# [[apps]]
+# program = "Photoshop.exe"
+# product = "Adobe Photoshop"   Optional. Tells programs with the same file name apart.
+# name = "Photoshop"            Optional. What the settings window calls it.
+# gestures = false              Turns all gestures off in this program
+# bottom = { action = "zoom" }  Each edge takes the same keys as above
+#
+# Old files may have disabled_apps = ["game.exe"]. That still works, and the
+# settings window moves the names into [[apps]].
 
 [left]
 action = "volume"

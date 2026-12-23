@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicPtr, Ordering};
 use windows::Win32::Foundation::{COLORREF, HWND, POINT, SIZE};
 use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, CreateCompatibleDC,
-    CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, SelectObject,
+    CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, HBITMAP, SelectObject,
 };
 use windows::Win32::Graphics::GdiPlus::*;
 use windows::Win32::UI::WindowsAndMessaging::{HICON, ULW_ALPHA, UpdateLayeredWindow};
@@ -161,13 +161,36 @@ impl Canvas {
     }
 
     pub fn outline(&mut self, rect: Rect, radius: f32, thickness: f32, color: u32) {
+        self.stroke(rect, radius, thickness, color, &[]);
+    }
+
+    /// An outline of dashes that are 2.7 and gaps that are 2 times as long as
+    /// the line is thick.
+    pub fn dashed_outline(&mut self, rect: Rect, radius: f32, thickness: f32, color: u32) {
+        self.stroke(rect, radius, thickness, color, &[2.7, 2.0]);
+    }
+
+    fn stroke(&mut self, rect: Rect, radius: f32, thickness: f32, color: u32, dashes: &[f32]) {
         let path = rounded(rect, radius);
         let mut pen = null_mut();
         unsafe {
             GdipCreatePen1(color, thickness, UnitPixel, &mut pen);
+            if !dashes.is_empty() {
+                GdipSetPenDashArray(pen, dashes.as_ptr(), dashes.len() as i32);
+            }
             GdipDrawPath(self.graphics, pen, path);
             GdipDeletePen(pen);
             GdipDeletePath(path);
+        }
+    }
+
+    /// Draws another canvas into `rect`, scaled with smoothing.
+    pub fn image(&mut self, image: &Canvas, rect: Rect) {
+        unsafe {
+            GdipFlush(image.graphics, FlushIntentionSync);
+            GdipSetInterpolationMode(self.graphics, InterpolationModeHighQualityBicubic);
+            let Rect { x, y, w, h } = rect;
+            GdipDrawImageRect(self.graphics, image.bitmap.cast(), x, y, w, h);
         }
     }
 
@@ -223,18 +246,6 @@ impl Canvas {
     /// Shows the canvas as the content of a layered window, including its
     /// transparency. Without a position the window stays where it is.
     pub fn show_on(&self, window: HWND, position: Option<POINT>) -> Result<()> {
-        let info = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: self.width,
-                // Negative means the first row is at the top.
-                biHeight: -self.height,
-                biPlanes: 1,
-                biBitCount: 32,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
         let blend = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,
             SourceConstantAlpha: 255,
@@ -245,11 +256,8 @@ impl Canvas {
             cx: self.width,
             cy: self.height,
         };
-        let pixels = self.pixels();
+        let bitmap = self.bitmap()?;
         unsafe {
-            let mut memory = null_mut();
-            let bitmap = CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut memory, None, 0)?;
-            std::ptr::copy_nonoverlapping(pixels.as_ptr(), memory.cast(), pixels.len());
             let dc = CreateCompatibleDC(None);
             let previous = SelectObject(dc, bitmap.into());
             let result = UpdateLayeredWindow(
@@ -267,6 +275,29 @@ impl Canvas {
             let _ = DeleteDC(dc);
             let _ = DeleteObject(bitmap.into());
             result
+        }
+    }
+
+    /// A copy as a bitmap, with transparency, for a menu. The caller deletes it.
+    pub fn bitmap(&self) -> Result<HBITMAP> {
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: self.width,
+                // Negative means the first row is at the top.
+                biHeight: -self.height,
+                biPlanes: 1,
+                biBitCount: 32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let pixels = self.pixels();
+        unsafe {
+            let mut memory = null_mut();
+            let bitmap = CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut memory, None, 0)?;
+            std::ptr::copy_nonoverlapping(pixels.as_ptr(), memory.cast(), pixels.len());
+            Result::Ok(bitmap)
         }
     }
 
@@ -382,4 +413,33 @@ fn start() {
         let mut token = 0;
         unsafe { GdiplusStartup(&mut token, &input, null_mut()) };
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_image_is_drawn_smaller_and_keeps_its_transparency() {
+        let mut image = Canvas::new(8, 8);
+        let whole = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 8.0,
+            h: 8.0,
+        };
+        image.fill(whole, 0.0, 0xFF_FF_00_00);
+        let mut canvas = Canvas::new(12, 12);
+        let place = Rect {
+            x: 4.0,
+            y: 4.0,
+            w: 4.0,
+            h: 4.0,
+        };
+        canvas.image(&image, place);
+        let pixels = canvas.pixels();
+        assert_eq!(pixels[6 * 12 + 6], 0xFF_FF_00_00);
+        assert_eq!(pixels[12 + 1], 0);
+        assert_eq!(pixels[10 * 12 + 10], 0);
+    }
 }

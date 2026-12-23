@@ -2,6 +2,7 @@
 //!
 //! Players share their length and position with Windows, which also shows them
 //! in its media popup. For a player that does not, the arrow keys are used.
+//! Also skips to the next or previous track.
 
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
@@ -15,7 +16,9 @@ use windows::Media::Control::{
 };
 use windows::Win32::Foundation::E_NOTIMPL;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
-use windows::Win32::UI::Input::KeyboardAndMouse::{VK_LEFT, VK_RIGHT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    VK_LEFT, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PREV_TRACK, VK_RIGHT,
+};
 use windows::core::{Error, Result};
 
 use crate::actions::{STEP_MM, Steps};
@@ -48,6 +51,8 @@ enum Command {
     /// Holds the movement in millimetres that covers the whole video.
     Begin(f64),
     Move(f64),
+    /// Goes to the next track if true, or the previous one.
+    Skip(bool),
 }
 
 /// Sends slides to a worker thread, so a slow player never delays touch input.
@@ -56,10 +61,14 @@ pub struct Media {
 }
 
 impl Media {
-    /// `show` receives the position and the length in seconds.
-    pub fn spawn(show: impl Fn(f64, f64) + Send + 'static) -> Self {
+    /// `show` receives the position and the length in seconds. `no_track` runs
+    /// if the player has no next track (true) or no previous one (false).
+    pub fn spawn(
+        show: impl Fn(f64, f64) + Send + 'static,
+        no_track: impl Fn(bool) + Send + 'static,
+    ) -> Self {
         let (commands, receiver) = mpsc::channel();
-        thread::spawn(move || run(&receiver, show));
+        thread::spawn(move || run(&receiver, show, no_track));
         Self { commands }
     }
 
@@ -69,6 +78,10 @@ impl Media {
 
     pub fn add(&self, mm: f64) {
         let _ = self.commands.send(Command::Move(mm));
+    }
+
+    pub fn skip(&self, forward: bool) {
+        let _ = self.commands.send(Command::Skip(forward));
     }
 }
 
@@ -91,7 +104,7 @@ struct Video {
     last_jump: Option<Instant>,
 }
 
-fn run(commands: &Receiver<Command>, show: impl Fn(f64, f64)) {
+fn run(commands: &Receiver<Command>, show: impl Fn(f64, f64), no_track: impl Fn(bool)) {
     if let Err(e) = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok() {
         eprintln!("Media controls are not available: {e}");
     }
@@ -129,6 +142,23 @@ fn run(commands: &Receiver<Command>, show: impl Fn(f64, f64)) {
                     }
                 }
             },
+            Ok(Command::Skip(forward)) => {
+                // A jump that still waits belongs to the track before.
+                if let Target::Video(video) = &mut target {
+                    video.jump();
+                }
+                // Checked first, because the key can change the answer. The key
+                // is always pressed, in case the player reports it wrongly.
+                let offered = has_track(&mut manager, forward);
+                keys::press(&[if forward {
+                    VK_MEDIA_NEXT_TRACK
+                } else {
+                    VK_MEDIA_PREV_TRACK
+                }]);
+                if !offered {
+                    no_track(forward);
+                }
+            }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
@@ -144,7 +174,7 @@ fn run(commands: &Receiver<Command>, show: impl Fn(f64, f64)) {
 fn choose(manager: &mut Option<Manager>, full_mm: f64, show: &impl Fn(f64, f64)) -> Target {
     let session = match player(manager) {
         Ok(session) => session,
-        Err(_) if foreground::program().is_some_and(|p| is_browser(&p)) => {
+        Err(_) if foreground::program().is_some_and(|p| is_browser(&p.name())) => {
             return Target::Loading {
                 full_mm,
                 checked: Instant::now(),
@@ -196,12 +226,39 @@ impl Video {
     }
 }
 
-/// Finds the player to control. Fails if no player is open.
-fn player(manager: &mut Option<Manager>) -> Result<Session> {
-    let manager = match manager {
+/// Whether the player that receives the media keys has a next or previous
+/// track. A player that shares nothing with Windows gets the benefit of the
+/// doubt, unless a browser is in front.
+fn has_track(manager: &mut Option<Manager>, forward: bool) -> bool {
+    let Ok(manager) = connect(manager) else {
+        return true;
+    };
+    let Ok(session) = manager.GetCurrentSession() else {
+        return !foreground::program().is_some_and(|p| is_browser(&p.name()));
+    };
+    session
+        .GetPlaybackInfo()
+        .and_then(|info| info.Controls())
+        .and_then(|controls| {
+            if forward {
+                controls.IsNextEnabled()
+            } else {
+                controls.IsPreviousEnabled()
+            }
+        })
+        .unwrap_or(true)
+}
+
+fn connect(manager: &mut Option<Manager>) -> Result<&Manager> {
+    Ok(match manager {
         Some(manager) => manager,
         None => manager.insert(Manager::RequestAsync()?.join()?),
-    };
+    })
+}
+
+/// Finds the player to control. Fails if no player is open.
+fn player(manager: &mut Option<Manager>) -> Result<Session> {
+    let manager = connect(manager)?;
     let current = manager.GetCurrentSession()?;
     // Windows can still point at a paused player while another one plays.
     if is_playing(&current) {
@@ -305,7 +362,7 @@ mod tests {
         player(&mut manager).unwrap();
         println!("next search {:?}", begin.elapsed());
 
-        let media = Media::spawn(|_, _| {});
+        let media = Media::spawn(|_, _| {}, |_| {});
         // Two slides in a row, so the second starts from a fresh jump.
         for mm in [0.25, 0.25, -0.25] {
             let from = read(&session).unwrap().position;
@@ -322,6 +379,22 @@ mod tests {
                 to.position
             );
             assert!((to.position - expected).abs() < 2.0);
+        }
+    }
+
+    /// Prints what the open player offers. It presses nothing.
+    #[test]
+    #[ignore = "needs an open player"]
+    fn track_lookup() {
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap() };
+        let mut manager = None;
+        let session = connect(&mut manager).and_then(|m| m.GetCurrentSession());
+        let name = session.and_then(|s| s.SourceAppUserModelId());
+        println!("player: {name:?}");
+        for forward in [true, false] {
+            let begin = Instant::now();
+            let offered = has_track(&mut manager, forward);
+            println!("forward {forward}: {offered}, {:?}", begin.elapsed());
         }
     }
 

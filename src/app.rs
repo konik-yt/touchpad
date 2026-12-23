@@ -1,5 +1,7 @@
 //! Receives touch input and runs the action for each edge.
 
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{ERROR_NOT_SUPPORTED, HWND, LPARAM, WPARAM};
@@ -58,6 +60,10 @@ struct App {
     window: HWND,
     pads: Vec<Pad>,
     config: Config,
+    /// The settings for the touch in progress, which depend on the program in front.
+    here: Config,
+    /// Product names of the programs that were in front.
+    products: Products,
     file: Option<ConfigFile>,
     actions: Actions,
     tray: Tray,
@@ -124,7 +130,9 @@ pub fn run() -> Result<()> {
     let mut app = App {
         window,
         pads,
+        here: config.clone(),
         config,
+        products: Products::new(),
         file: file.ok(),
         actions: Actions::new(),
         tray,
@@ -170,7 +178,7 @@ impl App {
                 continue;
             };
             if !contacts.is_empty() && self.pads[index].recognizer.is_idle() {
-                self.on_touch();
+                self.on_touch(index);
             }
             let blocked = self.disabled_here || self.tray.is_paused() || button_held();
             let recognizer = &mut self.pads[index].recognizer;
@@ -181,25 +189,24 @@ impl App {
         self.slowest_update = self.slowest_update.max(received.elapsed());
     }
 
-    /// Runs once when a finger first lands.
-    fn on_touch(&mut self) {
+    /// Runs once when a finger first lands. The program in front decides the
+    /// settings until the finger lifts.
+    fn on_touch(&mut self, pad: usize) {
         self.reload_settings();
-        let disabled = &self.config.disabled_apps;
-        self.disabled_here = !disabled.is_empty()
-            && foreground::program()
-                .is_some_and(|program| disabled.iter().any(|d| d.eq_ignore_ascii_case(&program)));
+        let (app, here) = settings_in_front(&self.config, &mut self.products);
+        self.disabled_here = app.is_some_and(|i| !self.config.apps[i].gestures);
+        self.pads[pad].recognizer.set_strips(strips(&here));
+        self.here = here;
     }
 
     /// Reads the settings file if it changed. Wrong settings are reported and
-    /// the previous ones stay in use.
+    /// the previous ones stay in use. A touch in progress keeps the settings it
+    /// began with, and the next one takes the new ones.
     fn reload_settings(&mut self) {
         match self.file.as_mut().and_then(ConfigFile::read_if_changed) {
             Some(Ok(config)) => {
                 self.config = config;
                 self.update_startup();
-                for pad in &mut self.pads {
-                    pad.recognizer.set_strips(strips(&self.config));
-                }
                 println!("Settings loaded.");
             }
             Some(Err(e)) => self
@@ -242,7 +249,7 @@ impl App {
                 self.hold_cursor();
                 unsafe { SetTimer(Some(self.window), WATCHDOG, WATCHDOG_MS, None) };
                 let length = self.pads[pad].edge_length(edge);
-                self.actions.begin(edge, length, &self.config);
+                self.actions.begin(edge, length, &self.here);
             }
             Event::Moved(mm) => {
                 self.hold_cursor();
@@ -275,6 +282,27 @@ impl App {
             println!("No touch reports for {SILENCE:?}, so the cursor is free again.");
         }
     }
+}
+
+/// Product names by path, so each program file is read once while the app runs.
+pub type Products = HashMap<PathBuf, Option<String>>;
+
+/// The settings that apply in the program in front, and its entry in
+/// `apps`. Nothing is looked up if there are no programs.
+pub fn settings_in_front(config: &Config, products: &mut Products) -> (Option<usize>, Config) {
+    let program = (!config.apps.is_empty())
+        .then(foreground::program)
+        .flatten();
+    let found = program.and_then(|program| {
+        config.find_app(&program.name(), || {
+            let read = || program.product();
+            products
+                .entry(program.path.clone())
+                .or_insert_with(read)
+                .clone()
+        })
+    });
+    (found, config.for_app(found))
 }
 
 fn strips(config: &Config) -> Strips {

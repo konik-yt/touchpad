@@ -12,7 +12,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::Result;
 
+use crate::app::{Products, settings_in_front};
 use crate::brightness::Brightness;
+use crate::config::{Action, App, Config};
 use crate::cursor::Freeze;
 use crate::external::External;
 use crate::level::Level;
@@ -20,6 +22,8 @@ use crate::volume::Volume;
 use crate::{display, foreground};
 
 const CHANGES: usize = 100;
+/// The limit for handling one touch update, which includes the lookup.
+const LOOKUP_LIMIT: Duration = Duration::from_millis(1);
 
 pub fn run() -> Result<()> {
     println!("Changing each level by 1% and back, {CHANGES} times.");
@@ -30,7 +34,15 @@ pub fn run() -> Result<()> {
         Err(e) => println!("external monitor: not available ({e})"),
     }
     time_check("laptop screen on", display::laptop_screen_is_on);
-    time_check("program in front", foreground::program);
+    match time_lookup() {
+        Some((first, repeated)) => println!(
+            "settings of the program in front: first {:.3} ms, repeated at most {:.3} ms (limit {:.0} ms)",
+            first.as_secs_f64() * 1000.0,
+            repeated.as_secs_f64() * 1000.0,
+            LOOKUP_LIMIT.as_secs_f64() * 1000.0
+        ),
+        None => println!("settings of the program in front: no program is in front"),
+    }
     check_freeze()
 }
 
@@ -101,6 +113,34 @@ fn time_check<T: std::fmt::Debug>(name: &str, check: impl Fn() -> T) {
     );
 }
 
+/// Times what the app does when a finger lands, with an entry that names the
+/// product of the program in front. Returns the first lookup, which reads the
+/// version information, and the slowest of the repeated ones.
+fn time_lookup() -> Option<(Duration, Duration)> {
+    let program = foreground::program()?;
+    let mut entry = App::new(program.name(), program.product());
+    entry.gestures = false;
+    entry.bottom.action = Some(Action::Zoom);
+    let mut config = Config::default();
+    config.apps = vec![App::new("other.exe".into(), None), entry];
+
+    let mut products = Products::new();
+    let begin = Instant::now();
+    let (found, _) = settings_in_front(&config, &mut products);
+    let first = begin.elapsed();
+    if found != Some(1) {
+        // Another program came to the front in the meantime.
+        return None;
+    }
+    let mut slowest = Duration::ZERO;
+    for _ in 0..CHANGES {
+        let begin = Instant::now();
+        settings_in_front(&config, &mut products);
+        slowest = slowest.max(begin.elapsed());
+    }
+    Some((first, slowest))
+}
+
 /// Returns milliseconds, or infinity if the level never changed.
 fn time_change(device: &mut impl Level, target: f64) -> Result<f64> {
     let begin = Instant::now();
@@ -166,5 +206,27 @@ fn nudge(dx: i32) {
             unsafe { DispatchMessageW(&message) };
         }
         thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Reads the program in front and sends no input. Run it with
+    /// `cargo test --release lookup_speed -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "measures the program in front"]
+    fn lookup_speed() {
+        let (first, slowest) = time_lookup().expect("no program is in front");
+        let program = foreground::program().unwrap();
+        println!(
+            "{} ({:?}): first {:.3} ms, repeated at most {:.3} ms",
+            program.name(),
+            program.product(),
+            first.as_secs_f64() * 1000.0,
+            slowest.as_secs_f64() * 1000.0
+        );
+        assert!(slowest < LOOKUP_LIMIT);
     }
 }
