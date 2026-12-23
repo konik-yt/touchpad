@@ -742,7 +742,8 @@ impl View {
     }
 
     /// The place of a spot's label, and the line that leads to it. A corner
-    /// without a tap has a label only while it is selected.
+    /// without a tap has a label only while it is selected, or if the selected
+    /// program turned its tap off.
     fn label(&self, spot: Spot) -> Option<(Rect, [Point; 3])> {
         let taps = self.config.tap_in(self.app, spot) != TapAction::Off;
         let (start, to_right, height) = match spot {
@@ -752,7 +753,7 @@ impl View {
                 (callout.start, callout.to_right, height)
             }
             Spot::Corner(corner) => {
-                if !taps && self.spot != spot {
+                if !taps && self.spot != spot && !self.changes_tap(spot) {
                     return None;
                 }
                 let to_right = matches!(corner, Corner::TopRight | Corner::BottomRight);
@@ -1822,6 +1823,13 @@ mod tests {
         view.select_spot(LEFT);
         view.config.set_tap(None, TOP_RIGHT, Some(TapAction::Mute));
         assert!(view.label(TOP_RIGHT).is_some());
+        // A program that turns it off shows that change.
+        view.config.apps = programs(1).apps;
+        view.select(Some(0));
+        view.config
+            .set_tap(Some(0), TOP_RIGHT, Some(TapAction::Off));
+        assert!(view.label(TOP_RIGHT).is_some());
+        view.select(None);
         // Edges always have one, with a third line if they tap.
         let top = Spot::Edge(Edge::Top);
         let without = view.label(top).unwrap().0.h;
