@@ -457,6 +457,10 @@ impl State {
         if is_held(VK_MENU) {
             return Key::Unused;
         }
+        // Keys could select another edge, and the drag would change that one.
+        if self.dragging_from.is_some() {
+            return Key::Used;
+        }
         let focus = self.view.focus;
         match key {
             VK_TAB if self.view.show_focus => {
