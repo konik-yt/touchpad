@@ -2,9 +2,7 @@
 
 use std::time::Instant;
 
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    VIRTUAL_KEY, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PREV_TRACK,
-};
+use windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY;
 
 use crate::bar::{Bar, Source};
 use crate::brightness::Brightness;
@@ -78,7 +76,10 @@ impl Actions {
                 External::open,
                 show(Source::External),
             ),
-            media: Media::spawn(move |position, length| bar.time(position, length)),
+            media: Media::spawn(
+                move |position, length| bar.time(position, length),
+                move |forward| bar.no_track(forward),
+            ),
             bar,
             slide: None,
         }
@@ -127,7 +128,10 @@ impl Actions {
                     steps,
                 }
             }
-            Action::Track => Kind::Track { steps, done: false },
+            Action::Track => {
+                show(Source::NoTrack);
+                Kind::Track { steps, done: false }
+            }
             Action::Scroll => Kind::Scroll {
                 horizontal: edge.is_level(),
                 steps: Steps::new(STEP_MM / f64::from(keys::NOTCH)),
@@ -164,11 +168,7 @@ impl Actions {
                 let steps = steps.take(mm);
                 if steps != 0 && !*done {
                     *done = true;
-                    keys::press(&[if steps > 0 {
-                        VK_MEDIA_NEXT_TRACK
-                    } else {
-                        VK_MEDIA_PREV_TRACK
-                    }]);
+                    self.media.skip(steps > 0);
                 }
             }
             Kind::Scroll { horizontal, steps } => {
@@ -190,7 +190,7 @@ impl Actions {
         let slide = self.slide.take();
         if matches!(
             slide.map(|s| s.kind),
-            Some(Kind::Volume | Kind::Brightness { .. } | Kind::Video)
+            Some(Kind::Volume | Kind::Brightness { .. } | Kind::Video | Kind::Track { .. })
         ) {
             self.bar.end();
         }

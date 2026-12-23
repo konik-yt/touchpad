@@ -1,4 +1,5 @@
 //! The on-screen bar that shows the volume, brightness or video position during a slide.
+//! It also says when there is no track to skip to.
 
 use std::cell::RefCell;
 use std::sync::mpsc;
@@ -27,6 +28,8 @@ const WM_END: u32 = WM_APP + 2;
 const LONG: f32 = 224.0;
 /// Leaves room for the time next to a horizontal bar.
 const LONG_VIDEO: f32 = 360.0;
+/// Fits "No previous track" next to its icon.
+const LONG_MESSAGE: f32 = 172.0;
 const SHORT: f32 = 48.0;
 const MARGIN: f32 = 24.0;
 /// Clears the taskbar, which covers the bar if it hides automatically.
@@ -43,13 +46,16 @@ pub enum Source {
     Laptop,
     External,
     Video,
+    /// A message instead of a level. The value is 1 for next and 0 for previous.
+    NoTrack,
 }
 
-const SOURCES: [Source; 4] = [
+const SOURCES: [Source; 5] = [
     Source::Volume,
     Source::Laptop,
     Source::External,
     Source::Video,
+    Source::NoTrack,
 ];
 const NO_SOURCE: isize = -1;
 
@@ -94,6 +100,11 @@ impl Bar {
     pub fn time(&self, position: f64, length: f64) {
         let value = pack(position as u32, length as u32);
         self.post(WM_LEVEL, value, Some(Source::Video));
+    }
+
+    /// Says that there is no next track, or no previous one.
+    pub fn no_track(&self, forward: bool) {
+        self.post(WM_LEVEL, forward.into(), Some(Source::NoTrack));
     }
 
     pub fn end(&self) {
@@ -221,7 +232,11 @@ extern "system" fn on_message(
 /// Draws the bar on the screen that has the cursor.
 fn show(window: HWND, edge: Edge, source: Source, value: usize) -> Result<()> {
     let (area, scale) = screen()?;
-    let canvas = draw(edge, source, value, scale);
+    let canvas = if source == Source::NoTrack {
+        draw_no_track(value == 1, scale)
+    } else {
+        draw(edge, source, value, scale)
+    };
     let (w, h) = (canvas.width, canvas.height);
     let margin = (MARGIN * scale) as i32;
     let position = match edge {
@@ -322,7 +337,7 @@ fn draw(edge: Edge, source: Source, value: usize, scale: f32) -> Canvas {
         Source::Volume if value == 0 => "\u{E74F}",
         Source::Volume => "\u{E767}",
         Source::Laptop | Source::External => "\u{E706}",
-        Source::Video => "\u{E768}",
+        Source::Video | Source::NoTrack => "\u{E768}",
     };
     let style = |font, size: f32| Style {
         font,
@@ -335,6 +350,35 @@ fn draw(edge: Edge, source: Source, value: usize, scale: f32) -> Canvas {
     canvas.text(&label, style(w!("Segoe UI"), size), number, FOREGROUND);
     let icons = style(w!("Segoe MDL2 Assets"), 18.0);
     canvas.text(glyph, icons, icon, FOREGROUND);
+    canvas
+}
+
+/// Words need the width, so this lies flat on every edge.
+fn draw_no_track(forward: bool, scale: f32) -> Canvas {
+    let (text, glyph) = if forward {
+        ("No next track", "\u{E893}")
+    } else {
+        ("No previous track", "\u{E892}")
+    };
+    let rect = |x: f32, w: f32| Rect {
+        x: x * scale,
+        y: 0.0,
+        w: w * scale,
+        h: SHORT * scale,
+    };
+    let style = |font, size: f32| Style {
+        font,
+        size: size * scale,
+        align: Align::Center,
+        wrap: false,
+    };
+    let size = |length: f32| (length * scale).round() as i32;
+    let mut canvas = Canvas::new(size(LONG_MESSAGE), size(SHORT));
+    canvas.fill(rect(0.0, LONG_MESSAGE), 12.0 * scale, BACKGROUND);
+    let icons = style(w!("Segoe MDL2 Assets"), 18.0);
+    canvas.text(glyph, icons, rect(6.0, 36.0), FOREGROUND);
+    let words = style(w!("Segoe UI"), 13.0);
+    canvas.text(text, words, rect(42.0, LONG_MESSAGE - 50.0), FOREGROUND);
     canvas
 }
 
@@ -354,6 +398,10 @@ mod tests {
     #[ignore = "writes files"]
     fn preview() {
         std::fs::create_dir_all("target/preview").unwrap();
+        let mut pictures = vec![
+            ("no-next", draw_no_track(true, 1.0)),
+            ("no-previous", draw_no_track(false, 2.0)),
+        ];
         for (name, edge, source, value, scale) in [
             ("left", Edge::Left, Source::Volume, 64, 1.0),
             ("mute", Edge::Left, Source::Volume, 0, 1.5),
@@ -370,7 +418,9 @@ mod tests {
             ),
             ("side", Edge::Left, Source::Video, pack(4205, 9000), 1.5),
         ] {
-            let canvas = draw(edge, source, value, scale);
+            pictures.push((name, draw(edge, source, value, scale)));
+        }
+        for (name, canvas) in pictures {
             let bytes: Vec<u8> = canvas
                 .pixels()
                 .iter()

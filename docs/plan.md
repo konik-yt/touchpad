@@ -28,7 +28,7 @@ It supports Windows 10 and 11 laptops with a Precision Touchpad. On any other to
 9. Video seek moves from the current position. A full-length slide covers the whole video at default sensitivity. The player jumps at most every 100 ms during a slide.
 10. If several players are open, video seek controls the one that is playing. If none is playing, it controls the one Windows shows in its media popup.
 11. If no player shares its length with Windows, video seek sends one arrow key press per 8 mm to the active window. In a browser with no player, the video is still loading, so the slide waits for it and sends no keys.
-12. Previous or next track fires once per slide.
+12. Previous or next track fires once per slide. If the player has no such track, a message says so. The key is still pressed, in case the player reports it wrongly.
 
 ## Settings
 
@@ -57,6 +57,8 @@ The tray menu has Settings, Pause and Quit.
 ## Level bar
 
 Volume and brightness show a slim bar with an icon and a percentage, on the side of the screen that matches the edge. An action on the top or bottom edge shows a horizontal bar at that edge of the screen. The bar never takes focus or blocks clicks, and it disappears one second after the finger lifts.
+
+The track action shows no level. It shows "No next track" or "No previous track" in the same place if the player says that it has none. If no player is open, the message appears only in a browser, because other programs can take the media keys without telling Windows. Turning the level bar off also turns off this message.
 
 ## How it works
 
