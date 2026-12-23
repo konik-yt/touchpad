@@ -197,6 +197,11 @@ extern "system" fn on_message(
             state.sliding = true;
             state.shown = None;
             let _ = unsafe { KillTimer(Some(window), HIDE_TIMER) };
+            // These slides may show nothing, so the bar of the slide before
+            // must not stay. The others draw over it at once.
+            if matches!(state.source, None | Some(Source::Video | Source::NoTrack)) {
+                let _ = unsafe { ShowWindow(window, SW_HIDE) };
+            }
         }),
         WM_LEVEL => STATE.with_borrow_mut(|state| {
             let Some(shown) = state.source.filter(|&s| s as isize == source.0) else {
@@ -391,6 +396,29 @@ mod tests {
         assert_eq!(unpack(pack(3845, 9000)), (3845, 9000));
         assert_eq!(clock(3845), "1:04:05");
         assert_eq!(clock(245), "4:05");
+    }
+
+    /// Starts a track slide while the volume is still on screen.
+    #[test]
+    #[ignore = "shows the bar for a moment"]
+    fn a_track_slide_hides_the_bar_before_it() {
+        let bar = Bar::spawn();
+        let window = HWND(bar.window as _);
+        let visible = || {
+            thread::sleep(std::time::Duration::from_millis(100));
+            unsafe { IsWindowVisible(window) }.as_bool()
+        };
+        bar.begin(Edge::Left, Some(Source::Volume));
+        bar.level(Source::Volume, 0.64);
+        bar.end();
+        assert!(visible());
+        bar.begin(Edge::Bottom, Some(Source::NoTrack));
+        assert!(!visible());
+        bar.no_track(true);
+        assert!(visible());
+        bar.end();
+        thread::sleep(std::time::Duration::from_millis(u64::from(LINGER_MS)));
+        assert!(!visible());
     }
 
     /// Writes pictures of the bar to `target/preview` for a person to look at.

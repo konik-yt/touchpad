@@ -230,7 +230,10 @@ impl Video {
 /// track. A player that shares nothing with Windows gets the benefit of the
 /// doubt, unless a browser is in front.
 fn has_track(manager: &mut Option<Manager>, forward: bool) -> bool {
-    let Ok(session) = connect(manager).and_then(|m| m.GetCurrentSession()) else {
+    let Ok(manager) = connect(manager) else {
+        return true;
+    };
+    let Ok(session) = manager.GetCurrentSession() else {
         return !foreground::program().is_some_and(|p| is_browser(&p.name()));
     };
     session
