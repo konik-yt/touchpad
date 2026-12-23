@@ -126,8 +126,12 @@ fn time_lookup() -> Option<(Duration, Duration)> {
 
     let mut products = Products::new();
     let begin = Instant::now();
-    settings_in_front(&config, &mut products);
+    let (found, _) = settings_in_front(&config, &mut products);
     let first = begin.elapsed();
+    if found != Some(1) {
+        // Another program came to the front in the meantime.
+        return None;
+    }
     let mut slowest = Duration::ZERO;
     for _ in 0..CHANGES {
         let begin = Instant::now();

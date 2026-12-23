@@ -1,6 +1,6 @@
 //! Finds the programs that own the windows on screen.
 
-use std::ffi::{OsString, c_void};
+use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
@@ -105,39 +105,52 @@ const FALLBACK_LANGUAGE: [u16; 2] = [0x0409, 0x04B0];
 /// Reads a text from the version information of a file.
 fn read_version(path: &Path, key: &str) -> Option<String> {
     let file = HSTRING::from(path);
-    unsafe {
-        let size = GetFileVersionInfoSizeW(&file, None);
-        if size == 0 {
-            return None;
-        }
-        // Whole numbers of 4 bytes keep the text in it aligned.
-        let mut data = vec![0u32; (size as usize).div_ceil(4)];
-        GetFileVersionInfoW(&file, None, size, data.as_mut_ptr().cast()).ok()?;
-        let block = data.as_ptr().cast();
-        let mut languages: Vec<[u16; 2]> = Vec::new();
-        if let Some((at, bytes)) = query(block, &HSTRING::from("\\VarFileInfo\\Translation")) {
-            let pairs = std::slice::from_raw_parts(at.cast::<[u16; 2]>(), bytes / 4);
-            languages.extend_from_slice(pairs);
-        }
-        languages.push(FALLBACK_LANGUAGE);
-        languages.into_iter().find_map(|[language, page]| {
+    let size = unsafe { GetFileVersionInfoSizeW(&file, None) };
+    if size == 0 {
+        return None;
+    }
+    // Whole numbers of 4 bytes keep the text in it aligned.
+    let mut data = vec![0u32; (size as usize).div_ceil(4)];
+    unsafe { GetFileVersionInfoW(&file, None, size, data.as_mut_ptr().cast()) }.ok()?;
+    let translation = query(&data, "\\VarFileInfo\\Translation").unwrap_or_default();
+    // This length counts bytes. Each language has two numbers of 2 bytes.
+    let (languages, _) = translation[..translation.len() / 2].as_chunks::<2>();
+    languages
+        .iter()
+        .chain([&FALLBACK_LANGUAGE])
+        .find_map(|[language, page]| {
             let name = format!("\\StringFileInfo\\{language:04x}{page:04x}\\{key}");
-            let (at, characters) = query(block, &HSTRING::from(name))?;
-            let text = std::slice::from_raw_parts(at.cast::<u16>(), characters);
-            let text = String::from_utf16_lossy(text);
-            let text = text.trim_end_matches('\0').trim();
+            let text = query(&data, &name)?;
+            let text = String::from_utf16_lossy(text.split(|&c| c == 0).next()?);
+            let text = text.trim();
             (!text.is_empty()).then(|| text.to_string())
         })
-    }
 }
 
-/// Where a value is in version information, and its length. The length counts
-/// bytes for numbers and characters for text.
-unsafe fn query(block: *const c_void, name: &HSTRING) -> Option<(*const c_void, usize)> {
+/// Finds a value in version information. Its length is in characters for text
+/// and in bytes for numbers.
+fn query<'a>(data: &'a [u32], name: &str) -> Option<&'a [u16]> {
     let (mut at, mut length) = (null_mut(), 0);
-    unsafe { VerQueryValueW(block, name, &mut at, &mut length) }
-        .as_bool()
-        .then_some((at.cast_const(), length as usize))
+    let found = unsafe {
+        VerQueryValueW(
+            data.as_ptr().cast(),
+            &HSTRING::from(name),
+            &mut at,
+            &mut length,
+        )
+    };
+    let words = found.as_bool().then(|| unsafe {
+        std::slice::from_raw_parts(data.as_ptr().cast::<u16>(), data.len() * 2)
+    })?;
+    words_at(words, at as usize, length as usize)
+}
+
+/// The value at an address inside `words`. A damaged file can claim more than
+/// there is, so the value ends with `words` at the latest.
+fn words_at(words: &[u16], address: usize, length: usize) -> Option<&[u16]> {
+    let offset = address.checked_sub(words.as_ptr() as usize)?;
+    let rest = words.get(offset / 2..).filter(|_| offset % 2 == 0)?;
+    Some(&rest[..length.min(rest.len())])
 }
 
 #[cfg(test)]
@@ -164,6 +177,17 @@ mod tests {
         // A file without version information.
         let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
         assert_eq!(Program { path: manifest }.product(), None);
+    }
+
+    #[test]
+    fn a_damaged_file_gives_nothing_outside_its_data() {
+        let words = [1u16, 2, 3, 4];
+        let start = words.as_ptr() as usize;
+        assert_eq!(words_at(&words, start + 2, 2), Some(&[2, 3][..]));
+        assert_eq!(words_at(&words, start + 4, 900), Some(&[3, 4][..]));
+        for address in [0, start - 2, start + 1, start + 10] {
+            assert_eq!(words_at(&words, address, 1), None);
+        }
     }
 
     #[test]

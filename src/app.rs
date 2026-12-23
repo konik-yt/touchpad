@@ -200,15 +200,13 @@ impl App {
     }
 
     /// Reads the settings file if it changed. Wrong settings are reported and
-    /// the previous ones stay in use.
+    /// the previous ones stay in use. A touch in progress keeps the settings it
+    /// began with, and the next one takes the new ones.
     fn reload_settings(&mut self) {
         match self.file.as_mut().and_then(ConfigFile::read_if_changed) {
             Some(Ok(config)) => {
                 self.config = config;
                 self.update_startup();
-                for pad in &mut self.pads {
-                    pad.recognizer.set_strips(strips(&self.config));
-                }
                 println!("Settings loaded.");
             }
             Some(Err(e)) => self

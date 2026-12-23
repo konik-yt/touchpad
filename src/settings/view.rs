@@ -455,7 +455,7 @@ impl View {
             return None;
         }
         let place = self.place(Id::App(Some(i)))?;
-        let w = (entry.name_width + 20.0).ceil();
+        let w = (entry.name_width + 20.0).ceil().min(WIDTH - 40.0);
         let x = place.x.min(WIDTH - 20.0 - w);
         Some((rect(x, ROW.y + ROW.h + 4.0, w, 24.0), &entry.name))
     }
@@ -1641,6 +1641,13 @@ mod tests {
         assert!(view.tooltip().is_none());
         view.hover = Some(Id::App(Some(0)));
         assert!(view.tooltip().is_some());
+
+        let mut config = programs(1);
+        config.apps[0].name = Some("long ".repeat(60));
+        let mut view = view_with(config);
+        view.hover = Some(Id::App(Some(0)));
+        let (place, _) = view.tooltip().unwrap();
+        assert!(place.x >= 0.0 && place.x + place.w <= WIDTH, "{place:?}");
     }
 
     #[test]
