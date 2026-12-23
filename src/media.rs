@@ -144,7 +144,7 @@ fn run(commands: &Receiver<Command>, show: impl Fn(f64, f64)) {
 fn choose(manager: &mut Option<Manager>, full_mm: f64, show: &impl Fn(f64, f64)) -> Target {
     let session = match player(manager) {
         Ok(session) => session,
-        Err(_) if foreground::program().is_some_and(|p| is_browser(&p)) => {
+        Err(_) if foreground::program().is_some_and(|p| is_browser(&p.name())) => {
             return Target::Loading {
                 full_mm,
                 checked: Instant::now(),

@@ -382,7 +382,6 @@ impl Config {
     }
 
     /// The settings that apply in a program, with an empty list of programs.
-    #[allow(dead_code)] // The app uses this from the next commit.
     pub fn for_app(&self, app: Option<usize>) -> Config {
         let edge = |edge| self.edge_in(app, edge);
         Config {

@@ -599,7 +599,11 @@ fn choose_apps(window: HWND) {
     let Some((apps, place, scale)) = found.flatten() else {
         return;
     };
-    let mut open = foreground::open_programs();
+    let mut open: Vec<_> = foreground::open_programs()
+        .iter()
+        .map(|p| p.name())
+        .collect();
+    open.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
     open.retain(|name| {
         !name.eq_ignore_ascii_case("touchpad.exe")
             && !apps.iter().any(|app| app.eq_ignore_ascii_case(name))
