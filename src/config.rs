@@ -176,6 +176,13 @@ impl App {
         }
     }
 
+    /// Whether the entry names this product. Numbers in the names are ignored.
+    pub fn names_product(&self, product: &str) -> bool {
+        let product = without_numbers(product);
+        let own = self.product.as_deref().map(without_numbers);
+        own.is_some_and(|own| own.eq_ignore_ascii_case(&product))
+    }
+
     pub fn edge(&self, edge: Edge) -> &EdgeChange {
         match edge {
             Edge::Left => &self.left,
@@ -424,11 +431,8 @@ impl Config {
             .position(|a| named(a) && a.product.is_none());
         let has_product = self.apps.iter().any(|a| named(a) && a.product.is_some());
         let found = has_product.then(product).flatten().and_then(|product| {
-            let product = without_numbers(&product);
-            self.apps.iter().position(|a| {
-                let entry = a.product.as_deref().map(without_numbers);
-                named(a) && entry.is_some_and(|entry| entry.eq_ignore_ascii_case(&product))
-            })
+            let same = |app: &App| named(app) && app.names_product(&product);
+            self.apps.iter().position(same)
         });
         found.or(plain)
     }

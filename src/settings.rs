@@ -3,6 +3,8 @@
 
 mod icons;
 mod pad;
+#[allow(dead_code)] // The row of programs uses it from the next commit.
+mod programs;
 mod view;
 
 use std::cell::RefCell;

@@ -171,6 +171,17 @@ impl Canvas {
         }
     }
 
+    /// Draws another canvas into `rect`, scaled with smoothing.
+    #[allow(dead_code)] // The row of programs uses it from the next commit.
+    pub fn image(&mut self, image: &Canvas, rect: Rect) {
+        unsafe {
+            GdipFlush(image.graphics, FlushIntentionSync);
+            GdipSetInterpolationMode(self.graphics, InterpolationModeHighQualityBicubic);
+            let Rect { x, y, w, h } = rect;
+            GdipDrawImageRect(self.graphics, image.bitmap.cast(), x, y, w, h);
+        }
+    }
+
     /// Wrapped text starts at the top of `rect`. Other text is centred vertically.
     pub fn text(&mut self, text: &str, style: Style, rect: Rect, color: u32) {
         // GDI+ leaves this much space on both sides of the text.
@@ -382,4 +393,33 @@ fn start() {
         let mut token = 0;
         unsafe { GdiplusStartup(&mut token, &input, null_mut()) };
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_image_is_drawn_smaller_and_keeps_its_transparency() {
+        let mut image = Canvas::new(8, 8);
+        let whole = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 8.0,
+            h: 8.0,
+        };
+        image.fill(whole, 0.0, 0xFF_FF_00_00);
+        let mut canvas = Canvas::new(12, 12);
+        let place = Rect {
+            x: 4.0,
+            y: 4.0,
+            w: 4.0,
+            h: 4.0,
+        };
+        canvas.image(&image, place);
+        let pixels = canvas.pixels();
+        assert_eq!(pixels[6 * 12 + 6], 0xFF_FF_00_00);
+        assert_eq!(pixels[12 + 1], 0);
+        assert_eq!(pixels[10 * 12 + 10], 0);
+    }
 }
