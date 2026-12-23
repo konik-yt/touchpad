@@ -139,6 +139,11 @@ impl Taps {
         }
     }
 
+    /// Forgets every touch, for when touch data stops.
+    pub fn reset(&mut self) {
+        *self = Self::new();
+    }
+
     /// Call for every report. `action_at` says whether a tap at a spot has an
     /// action, and is asked once, when a finger lands. `blocked` leaves the
     /// touch alone for as long as it lasts. Returns the spot whose action has
@@ -779,6 +784,20 @@ mod tests {
         run.finger(3000, LEFT);
         assert!(!run.may_hold_click(3000));
         assert!(!run.may_hold_click(3100));
+    }
+
+    #[test]
+    fn touch_data_that_stops_leaves_nothing_behind() {
+        let mut run = Run::new();
+        run.finger(0, LEFT);
+        assert!(run.press(50));
+        assert!(run.needs_hook(600));
+        run.taps.reset();
+        assert!(!run.needs_hook(600));
+        assert!(!run.release());
+        assert!(!run.may_hold_click(600));
+        // The next finger is a new touch.
+        assert_eq!(run.tap(700, LEFT), LEFT_EDGE);
     }
 
     /// Replays the recording of one person's touches, which stays out of the

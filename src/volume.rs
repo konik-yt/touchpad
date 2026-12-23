@@ -51,4 +51,12 @@ impl Level for Volume {
         }
         Ok(())
     }
+
+    fn toggle_mute(&mut self) -> Result<bool> {
+        unsafe {
+            let muted = !self.endpoint.GetMute()?.as_bool();
+            self.endpoint.SetMute(muted, std::ptr::null())?;
+            Ok(muted)
+        }
+    }
 }

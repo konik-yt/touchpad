@@ -1,23 +1,32 @@
-//! Measures the speed limits in docs/plan.md and checks the cursor freeze.
+//! Measures the speed limits in docs/plan.md and checks the cursor freeze and
+//! the click hook of taps.
 
+use std::cell::Cell;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::POINT;
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Graphics::Gdi::{COLOR_WINDOW, HBRUSH};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_MOVE, MOUSEINPUT, SendInput,
+    INPUT, INPUT_0, INPUT_MOUSE, MOUSE_EVENT_FLAGS, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+    MOUSEEVENTF_MOVE, MOUSEINPUT, SendInput,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetCursorPos, MSG, PM_REMOVE, PeekMessageW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, MSG, PM_REMOVE,
+    PeekMessageW, RegisterClassW, SetForegroundWindow, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_RBUTTONDOWN, WM_RBUTTONUP, WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+    WindowFromPoint,
 };
-use windows::core::Result;
+use windows::core::{Result, w};
 
 use crate::app::{Products, settings_in_front};
 use crate::brightness::Brightness;
 use crate::config::{Action, App, Config};
-use crate::cursor::Freeze;
+use crate::cursor::{ClickBlock, Freeze, with_taps};
 use crate::external::External;
+use crate::gesture::{Contact, Spot};
 use crate::level::Level;
+use crate::touchpad::Touches;
 use crate::volume::Volume;
 use crate::{display, foreground};
 
@@ -43,7 +52,8 @@ pub fn run() -> Result<()> {
         ),
         None => println!("settings of the program in front: no program is in front"),
     }
-    check_freeze()
+    check_freeze()?;
+    check_taps()
 }
 
 /// Times each change until the new level reads back, because Windows can return
@@ -199,14 +209,155 @@ fn nudge(dx: i32) {
     };
     unsafe { SendInput(&[input], size_of::<INPUT>() as i32) };
     // The hook runs only while this thread handles messages.
+    pump(Duration::from_millis(10));
+}
+
+fn pump(time: Duration) {
     let begin = Instant::now();
     let mut message = MSG::default();
-    while begin.elapsed() < Duration::from_millis(10) {
+    while begin.elapsed() < time {
         while unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
             unsafe { DispatchMessageW(&message) };
         }
         thread::sleep(Duration::from_millis(1));
     }
+}
+
+/// The size of the made-up touchpad.
+const PAD: (f64, f64) = (117.0, 72.0);
+const AT_EDGE: (f64, f64) = (3.0, 36.0);
+const AT_MIDDLE: (f64, f64) = (58.0, 36.0);
+
+thread_local! {
+    /// The presses and releases that reached the window of the tap check.
+    static ARRIVED: Cell<(u32, u32)> = const { Cell::new((0, 0)) };
+}
+
+/// Sends real clicks through the click hook after made-up taps, and says which
+/// arrive. They land in a window of this check, which opens under the cursor.
+fn check_taps() -> Result<()> {
+    let window = click_window(cursor()?)?;
+    pump(Duration::from_millis(300));
+    let hook = ClickBlock::start()?;
+    let tap = |place| {
+        made_up_touch(Some(place), false);
+        pump(Duration::from_millis(50));
+        made_up_touch(None, false)
+    };
+
+    let ran = tap(AT_EDGE);
+    println!("tap at the left edge: {ran:?}");
+    send_click(window, "its click", false)?;
+
+    tap(AT_MIDDLE);
+    send_click(
+        window,
+        "the click of a tap in the middle right after it",
+        true,
+    )?;
+
+    pump(Duration::from_millis(600));
+    made_up_touch(Some(AT_EDGE), true);
+    send_click(window, "a press of the pad at the left edge", true)?;
+    made_up_touch(None, false);
+
+    drop(hook);
+    unsafe { DestroyWindow(window) }
+}
+
+/// One report of a touchpad with a finger at a place, or none.
+fn made_up_touch(place: Option<(f64, f64)>, pressed: bool) -> Option<Spot> {
+    let touches = Touches {
+        fingers: place
+            .map(|(x, y)| Contact { id: 0, x, y })
+            .into_iter()
+            .collect(),
+        pressed,
+        ..Default::default()
+    };
+    with_taps(|taps| taps.update(&touches, Instant::now(), false, PAD, |_| true))
+}
+
+fn click_window(at: POINT) -> Result<HWND> {
+    let class = WNDCLASSW {
+        lpfnWndProc: Some(count_clicks),
+        lpszClassName: w!("TouchpadBench"),
+        hbrBackground: HBRUSH((COLOR_WINDOW.0 + 1) as usize as *mut _),
+        ..Default::default()
+    };
+    unsafe {
+        RegisterClassW(&class);
+        let window = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+            class.lpszClassName,
+            w!("touchpad bench"),
+            WS_POPUP | WS_VISIBLE,
+            at.x - 150,
+            at.y - 100,
+            300,
+            200,
+            None,
+            None,
+            None,
+            None,
+        )?;
+        let _ = SetForegroundWindow(window);
+        Ok(window)
+    }
+}
+
+extern "system" fn count_clicks(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let (down, up) = match message {
+        WM_LBUTTONDOWN | WM_RBUTTONDOWN => (1, 0),
+        WM_LBUTTONUP | WM_RBUTTONUP => (0, 1),
+        _ => return unsafe { DefWindowProcW(window, message, wparam, lparam) },
+    };
+    let (downs, ups) = ARRIVED.get();
+    ARRIVED.set((downs + down, ups + up));
+    LRESULT(0)
+}
+
+/// Sends a left click, unless it could land in another program, and prints
+/// whether it arrived.
+fn send_click(window: HWND, name: &str, arrives: bool) -> Result<()> {
+    if unsafe { WindowFromPoint(cursor()?) } != window {
+        println!("{name}: not sent, because another window is under the cursor");
+        return Ok(());
+    }
+    ARRIVED.set((0, 0));
+    send_button(MOUSEEVENTF_LEFTDOWN);
+    send_button(MOUSEEVENTF_LEFTUP);
+    let arrived = ARRIVED.get();
+    let result = match arrived {
+        (0, 0) => "blocked",
+        (1, 1) => "arrived",
+        _ => "only half arrived",
+    };
+    let right = arrived == if arrives { (1, 1) } else { (0, 0) };
+    println!(
+        "{name}: {result}{}",
+        if right { "" } else { ", which is WRONG" }
+    );
+    Ok(())
+}
+
+fn send_button(flags: MOUSE_EVENT_FLAGS) {
+    let input = INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dwFlags: flags,
+                ..Default::default()
+            },
+        },
+    };
+    unsafe { SendInput(&[input], size_of::<INPUT>() as i32) };
+    pump(Duration::from_millis(30));
 }
 
 #[cfg(test)]
@@ -228,5 +379,33 @@ mod tests {
             slowest.as_secs_f64() * 1000.0
         );
         assert!(slowest < LOOKUP_LIMIT);
+    }
+
+    /// Installs and removes the click hook, which a tap does, and sends no
+    /// input. Run it with `cargo test --release hook_speed -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "installs a mouse hook for a moment"]
+    fn hook_speed() {
+        let (mut installs, mut removals) = (Vec::new(), Vec::new());
+        for _ in 0..CHANGES {
+            let begin = Instant::now();
+            let hook = ClickBlock::start().unwrap();
+            installs.push(begin.elapsed());
+            let begin = Instant::now();
+            drop(hook);
+            removals.push(begin.elapsed());
+        }
+        for (name, times) in [("installing", installs), ("removing", removals)] {
+            let mut times: Vec<f64> = times.iter().map(|t| t.as_secs_f64() * 1000.0).collect();
+            times.sort_by(f64::total_cmp);
+            let at = |share: f64| times[((times.len() - 1) as f64 * share) as usize];
+            println!(
+                "{name} the click hook: median {:.3} ms, 95% under {:.3} ms, slowest {:.3} ms",
+                at(0.5),
+                at(0.95),
+                at(1.0)
+            );
+            assert!(at(0.5) < LOOKUP_LIMIT.as_secs_f64() * 1000.0, "{name}");
+        }
     }
 }

@@ -20,10 +20,6 @@ mod record;
 mod settings;
 mod shortcut;
 mod startup;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the app uses it in a later step")
-)]
 mod tap;
 mod theme;
 mod touchpad;
