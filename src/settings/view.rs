@@ -520,7 +520,8 @@ impl View {
                 p.toggle("Start with Windows", on, place, hover);
             }
             Id::Apps => {
-                let apps = &self.config.disabled_apps;
+                let off = self.config.apps.iter().filter(|app| !app.gestures);
+                let apps: Vec<_> = off.map(|app| app.program.as_str()).collect();
                 let text = if apps.is_empty() {
                     "No apps".to_string()
                 } else {

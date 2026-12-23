@@ -184,10 +184,12 @@ impl App {
     /// Runs once when a finger first lands.
     fn on_touch(&mut self) {
         self.reload_settings();
-        let disabled = &self.config.disabled_apps;
-        self.disabled_here = !disabled.is_empty()
-            && foreground::program()
-                .is_some_and(|program| disabled.iter().any(|d| d.eq_ignore_ascii_case(&program)));
+        let config = &self.config;
+        self.disabled_here = !config.apps.is_empty()
+            && foreground::program().is_some_and(|program| {
+                let found = config.find_app(&program, || None);
+                found.is_some_and(|i| !config.apps[i].gestures)
+            });
     }
 
     /// Reads the settings file if it changed. Wrong settings are reported and

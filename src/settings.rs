@@ -20,7 +20,7 @@ use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, PCWSTR, Result, w};
 
-use crate::config::{Action, Config, ConfigFile};
+use crate::config::{Action, App, Config, ConfigFile};
 use crate::foreground;
 use crate::shortcut::Shortcut;
 use crate::touchpad::{self, Input, Touchpad};
@@ -592,10 +592,11 @@ impl State {
 /// open now. Choosing a program switches it.
 fn choose_apps(window: HWND) {
     let found = with_state(|s| {
-        let apps = s.view.config.disabled_apps.clone();
+        let off = s.view.config.apps.iter().filter(|app| !app.gestures);
+        let apps: Vec<_> = off.map(|app| app.program.clone()).collect();
         Some((apps, s.view.place(Id::Apps)?, s.scale))
     });
-    let Some((mut apps, place, scale)) = found.flatten() else {
+    let Some((apps, place, scale)) = found.flatten() else {
         return;
     };
     let mut open = foreground::open_programs();
@@ -635,13 +636,24 @@ fn choose_apps(window: HWND) {
     let Some(index) = choice.checked_sub(1) else {
         return;
     };
-    if index < apps.len() {
-        apps.remove(index);
-    } else {
-        apps.push(open.swap_remove(index - apps.len()));
-    }
+    let (name, off) = match apps.get(index) {
+        Some(name) => (name.clone(), false),
+        None => (open.swap_remove(index - apps.len()), true),
+    };
     with_state(|s| {
-        s.view.config.disabled_apps = apps;
+        let all = &mut s.view.config.apps;
+        if !off {
+            for app in all
+                .iter_mut()
+                .filter(|a| a.program.eq_ignore_ascii_case(&name))
+            {
+                app.gestures = true;
+            }
+        } else {
+            let mut app = App::new(name, None);
+            app.gestures = false;
+            all.push(app);
+        }
         s.save();
         s.view.changed();
     });
