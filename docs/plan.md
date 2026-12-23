@@ -33,15 +33,26 @@ It supports Windows 10 and 11 laptops with a Precision Touchpad. On any other to
 ## Settings
 
 - Each edge has an action, sensitivity, strip width and direction.
+- Each program can change these for its own edges. It changes only what it sets, and the rest follows the normal setup, so a later change of the normal setup reaches it.
 - The actions are volume, brightness, video seek, previous or next track, scroll, zoom, a custom pair of keyboard shortcuts, and off.
 - Brightness can control the laptop screen, the external monitor or both. The default is the laptop screen. If no laptop screen is active, the app uses the external monitor.
 - The level bar can be turned off.
-- A list names the apps where gestures are disabled. It starts empty.
+- Each program can also turn gestures off. The list of programs starts empty, and an old `disabled_apps` list still works.
 - Start with Windows is on by default.
 
 The settings window shows a 3D touchpad covered in dots. The dots under a finger rise and turn green, and a strip lights up where it is touched. Clicking a strip or its label selects that edge. Tiles choose the action, a slider chooses the width, and buttons choose the direction. The sensitivity can be changed only in the settings file. The text uses Archivo Expanded, which is built into the `.exe` under the SIL Open Font License. Changes apply immediately. The window follows the Windows light or dark theme.
 
+A row of programs at the top of the window chooses what the settings are for. **All** is the normal setup, and each other button is one program with its icon. The selected program shows its name. Programs that do not fit leave the row from the end, except the selected one, and a `+3` button lists them. The plus button lists the programs that are open and adds one, and with a program selected it can also remove it. For a program, a line under the touchpad says whether the edge has a change, with an Undo button, and a switch turns gestures off in it, which makes the settings below faint. A choice that comes from the normal setup has a dashed outline, a width from the normal setup has a hollow knob, and an edge with a change has a green dot on the touchpad. Adding or removing a program saves the file at once.
+
 The tray menu has Settings, Pause and Quit.
+
+## Programs
+
+- A program is its file name and the product name from the version information of its file. The product tells apart programs that share a file name, such as Chrome and Helium, which are both `chrome.exe`. File names ignore case, and numbers in a product name are ignored, so a new version or year still matches.
+- An entry with a product wins over one without. An entry without a product stands in for every program with that file name.
+- The program in front is looked up once, when a finger lands, and the choice stays until the finger lifts. Nothing is looked up if the file has no programs, and product names are kept for each path.
+- Store apps share `ApplicationFrameHost.exe`, so they count as one program.
+- The file has no paths, so the settings window keeps the icon of a program in `%APPDATA%\touchpad\icons` once it finds one. It looks in the kept file, then in a program that is open, then in the `App Paths` key of the registry, and shows the first letter if there is none.
 
 ## Level bar
 
@@ -59,6 +70,7 @@ Volume and brightness show a slim bar with an icon and a percentage, on the side
 | External brightness | DDC/CI, on another thread, at a lower rate. |
 | Slow devices | Each thread keeps only the newest level and skips older ones, so a slow monitor cannot delay the gesture. |
 | Keys, scroll and zoom | The Windows SendInput call. |
+| Programs | The program in front is found by its file name and the product name in its version information, when a finger lands. The changes of that program are merged into a full set of settings, so the recognizer and the actions never know about programs. |
 | Settings window | A separate process started from the same `.exe`. Closing it frees its memory. |
 | Saved settings | A text file in `%APPDATA%\touchpad`. |
 
@@ -72,7 +84,7 @@ We measure these on a release build before publishing.
 
 | Measure | Limit |
 | --- | --- |
-| Handling one touch update | Under 1 ms |
+| Handling one touch update, including finding the program in front | Under 1 ms |
 | Volume change after the app receives movement | Within 10 ms |
 | Laptop brightness change after the app receives movement | Within 30 ms |
 | CPU while the touchpad is idle | Near 0% |
@@ -96,7 +108,7 @@ This stage also checks whether Windows one-finger edge scrolling is available he
 
 ### 2. Gesture engine and actions
 
-Add the tested recognizer, every action, external monitor support, saved settings and the app exclusion list.
+Add the tested recognizer, every action, external monitor support, saved settings and the list of programs.
 
 Done when the replay tests pass and each action works by hand on this laptop.
 
@@ -121,6 +133,7 @@ Done when the downloaded `.exe` runs on this laptop and the speed limits pass ag
 ## Known limits
 
 - Gestures may not work while an app running as administrator is in front.
+- Store apps that share `ApplicationFrameHost.exe` count as one program.
 - Long videos move in big jumps. On this touchpad, 1 mm covers about 25 seconds of a 42 minute video. A lower sensitivity gives finer control.
 - A player that does not share its length, such as a live stream, gets arrow keys only if no other player is open. Otherwise the slide moves the other player.
 - Browsers may not share muted or very short videos with Windows. Video seek does nothing for those.
