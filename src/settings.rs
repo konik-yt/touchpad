@@ -23,7 +23,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, Result, w};
 
 use crate::canvas::Canvas;
-use crate::config::{Action, App, Config, ConfigFile, EdgeChange};
+use crate::config::{Action, App, Config, ConfigFile, EdgeChange, without_numbers};
 use crate::shortcut::Shortcut;
 use crate::touchpad::{self, Input, Touchpad};
 use crate::{canvas, foreground, theme, tray};
@@ -739,9 +739,11 @@ fn add_lines(size: i32) -> Lines {
         {
             continue;
         }
-        let name = display_name(&file, product.as_deref());
+        let mut app = App::new(file, product);
+        app.name = program.description().map(|name| without_numbers(&name));
+        let name = display_name(&app);
         let icon = small_icon(programs::extract(&program.path).as_ref(), &name, size);
-        let choice = Choice::Add(Box::new(App::new(file, product)), program.path);
+        let choice = Choice::Add(Box::new(app), program.path);
         lines.push((Line::item(name, Some(icon)), Some(choice)));
     }
     if lines.is_empty() {

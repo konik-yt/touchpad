@@ -34,7 +34,13 @@ impl Program {
 
     /// The product name from the version information of the file.
     pub fn product(&self) -> Option<String> {
-        read_product(&self.path)
+        read_version(&self.path, "ProductName")
+    }
+
+    /// What the file says it is, such as `Microsoft Word`. Programs of one
+    /// suite share a product name, but not this.
+    pub fn description(&self) -> Option<String> {
+        read_version(&self.path, "FileDescription")
     }
 }
 
@@ -96,7 +102,8 @@ fn owner(window: HWND) -> Option<Program> {
 /// US English with Unicode text, which most files use.
 const FALLBACK_LANGUAGE: [u16; 2] = [0x0409, 0x04B0];
 
-fn read_product(path: &Path) -> Option<String> {
+/// Reads a text from the version information of a file.
+fn read_version(path: &Path, key: &str) -> Option<String> {
     let file = HSTRING::from(path);
     unsafe {
         let size = GetFileVersionInfoSizeW(&file, None);
@@ -114,7 +121,7 @@ fn read_product(path: &Path) -> Option<String> {
         }
         languages.push(FALLBACK_LANGUAGE);
         languages.into_iter().find_map(|[language, page]| {
-            let name = format!("\\StringFileInfo\\{language:04x}{page:04x}\\ProductName");
+            let name = format!("\\StringFileInfo\\{language:04x}{page:04x}\\{key}");
             let (at, characters) = query(block, &HSTRING::from(name))?;
             let text = std::slice::from_raw_parts(at.cast::<u16>(), characters);
             let text = String::from_utf16_lossy(text);
@@ -151,6 +158,8 @@ mod tests {
         let explorer = system_file("explorer.exe");
         assert_eq!(explorer.name(), "explorer.exe");
         assert!(explorer.product().is_some_and(|name| !name.is_empty()));
+        // Other parts of Windows have the same product.
+        assert_ne!(explorer.description(), explorer.product());
         assert_eq!(system_file("missing.exe").product(), None);
         // A file without version information.
         let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");

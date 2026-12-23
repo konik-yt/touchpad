@@ -48,7 +48,7 @@ The tray menu has Settings, Pause and Quit.
 
 ## Programs
 
-- A program is its file name and the product name from the version information of its file. The product tells apart programs that share a file name, such as Chrome and Helium, which are both `chrome.exe`. File names ignore case, and numbers in a product name are ignored, so a new version or year still matches.
+- A program is its file name and the product name from the version information of its file. The product tells apart programs that share a file name, such as Chrome and Helium, which are both `chrome.exe`. File names ignore case, and numbers in a product name are ignored, so a new version or year still matches. `name` is what the window calls the program, and comes from the description of its file.
 - An entry with a product wins over one without. An entry without a product stands in for every program with that file name.
 - The program in front is looked up once, when a finger lands, and the choice stays until the finger lifts. Nothing is looked up if the file has no programs, and product names are kept for each path.
 - Store apps share `ApplicationFrameHost.exe`, so they count as one program.

@@ -32,6 +32,7 @@ start_with_windows = true
 # [[apps]]
 # program = "Photoshop.exe"
 # product = "Adobe Photoshop"   Optional. Tells programs with the same file name apart.
+# name = "Photoshop"            Optional. What the settings window calls it.
 # gestures = false              Turns all gestures off in this program
 # bottom = { action = "zoom" }  Each edge takes the same keys as above
 #

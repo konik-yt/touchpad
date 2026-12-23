@@ -337,11 +337,12 @@ impl View {
         let measure = Canvas::new(1, 1);
         let mut old = std::mem::take(&mut self.entries);
         for app in &self.config.apps {
-            let same = |e: &Entry| e.program == app.program && e.product == app.product;
+            let name = display_name(app);
+            let same =
+                |e: &Entry| e.program == app.program && e.product == app.product && e.name == name;
             let entry = match old.iter().position(same) {
                 Some(i) => old.swap_remove(i),
                 None => {
-                    let name = app_name(app);
                     let name_width = measure.text_width(&name, name_style(1.0));
                     Entry {
                         program: app.program.clone(),
@@ -755,7 +756,7 @@ impl View {
             colors,
         };
         if let Some(problem) = &self.problem {
-            let place = rect(40.0, 384.0, 640.0, 18.0);
+            let place = rect(40.0, 366.0, 640.0, 18.0);
             p.text(problem, FONT, 12.0, Align::Center, place, colors.problem);
         }
         let controls = self.controls();
@@ -1022,19 +1023,19 @@ fn copy(from: &Canvas) -> Canvas {
     canvas
 }
 
-/// The name of a program, from its product without numbers or from its file.
-pub fn display_name(program: &str, product: Option<&str>) -> String {
-    let product = product.map(without_numbers).filter(|p| !p.is_empty());
-    product.unwrap_or_else(|| match program.rsplit_once('.') {
+/// The name of a program. Without one of its own, it is the product without
+/// numbers, or the file.
+pub fn display_name(app: &App) -> String {
+    let own = app.name.clone();
+    let product = app.product.as_deref().map(without_numbers);
+    let mut names = own.into_iter().chain(product);
+    let name = names.find(|name| !name.trim().is_empty());
+    name.unwrap_or_else(|| match app.program.rsplit_once('.') {
         Some((stem, ext)) if !stem.is_empty() && ext.eq_ignore_ascii_case("exe") => {
             stem.to_string()
         }
-        _ => program.to_string(),
+        _ => app.program.clone(),
     })
-}
-
-fn app_name(app: &App) -> String {
-    display_name(&app.program, app.product.as_deref())
 }
 
 fn name_style(scale: f32) -> Style {
@@ -1605,7 +1606,7 @@ mod tests {
     #[test]
     fn a_program_is_named_by_its_product_or_its_file() {
         let name = |program: &str, product: Option<&str>| {
-            app_name(&App::new(program.into(), product.map(String::from)))
+            display_name(&App::new(program.into(), product.map(String::from)))
         };
         assert_eq!(
             name("ps.exe", Some("Adobe Photoshop 2026")),
@@ -1615,6 +1616,11 @@ mod tests {
         assert_eq!(name("tool", None), "tool");
         assert_eq!(name("a.exe", Some("")), "a");
         assert_eq!(name("a.exe", Some("2026")), "2026");
+        let mut word = App::new("winword.exe".into(), Some("Microsoft Office".into()));
+        word.name = Some("Microsoft Word".into());
+        assert_eq!(display_name(&word), "Microsoft Word");
+        word.name = Some(" ".into());
+        assert_eq!(display_name(&word), "Microsoft Office");
     }
 
     #[test]
@@ -1878,12 +1884,11 @@ mod tests {
 
         // Programs, with the icons of programs that Windows has.
         let windows = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap());
-        let program = |file: &str, product: &str| {
-            let mut app = App::new(
-                file.rsplit('/').next().unwrap().into(),
-                Some(product.into()),
-            );
-            app.gestures = true;
+        let program = |file: &str, name: &str| {
+            let product = "Microsoft® Windows® Operating System";
+            let file_name = file.rsplit('/').next().unwrap();
+            let mut app = App::new(file_name.into(), Some(product.into()));
+            app.name = Some(name.into());
             (app, windows.join(file))
         };
         let programs = [
@@ -1891,7 +1896,7 @@ mod tests {
             program("notepad.exe", "Notepad"),
             program("System32/mmc.exe", "Microsoft Management Console"),
             program("System32/cmd.exe", "Command Prompt"),
-            program("System32/charmap.exe", "Character Map 10.0"),
+            program("System32/charmap.exe", "Character Map"),
             program("System32/taskmgr.exe", "Task Manager"),
             program("System32/control.exe", "Control Panel"),
             program("System32/dxdiag.exe", "DirectX Diagnostic Tool"),

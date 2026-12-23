@@ -146,6 +146,8 @@ pub struct App {
     pub program: String,
     /// Tells programs with the same file name apart.
     pub product: Option<String>,
+    /// What the settings window calls the program. It has no other effect.
+    pub name: Option<String>,
     #[serde(default = "default_gestures")]
     pub gestures: bool,
     #[serde(default)]
@@ -167,6 +169,7 @@ impl App {
         Self {
             program,
             product,
+            name: None,
             gestures: true,
             left: EdgeChange::default(),
             right: EdgeChange::default(),
@@ -207,6 +210,7 @@ impl App {
         if let Some(product) = &self.product {
             set(table, "product", product.as_str());
         }
+        set_or_remove(table, "name", self.name.as_deref());
         if !self.gestures || table.contains_key("gestures") {
             set(table, "gestures", self.gestures);
         }
@@ -688,6 +692,7 @@ mod tests {
                 };
                 let mut program = App::new("a \"b\".exe".into(), Some("A \"B\"".into()));
                 program.gestures = false;
+                program.name = Some("A & \"B\"".into());
                 program.left = change.clone();
                 program.right = change.clone();
                 program.bottom = change.clone();
