@@ -155,7 +155,6 @@ pub const RIGHT: Icon = arrow(&[
     Line(&[(4.0, 12.0), (20.0, 12.0)]),
     Line(&[(13.0, 5.0), (20.0, 12.0), (13.0, 19.0)]),
 ]);
-pub const MORE: Icon = arrow(&[Line(&[(9.0, 5.0), (16.0, 12.0), (9.0, 19.0)])]);
 
 pub const GENERAL: Icon = Icon {
     strokes: &[

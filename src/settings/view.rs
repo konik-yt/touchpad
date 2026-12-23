@@ -8,7 +8,7 @@ use windows::core::{PCWSTR, w};
 use super::icons::{self, Icon};
 use super::pad::{EDGES, Pad, PadColors, Widths};
 use crate::canvas::{Align, Canvas, Point, Rect, Style};
-use crate::config::{Action, Config, EdgeSettings, Screen};
+use crate::config::{Action, App, Config, EdgeChange, EdgeSettings, Screen, without_numbers};
 use crate::gesture::{Contact, Edge};
 
 pub const WIDTH: f32 = 720.0;
@@ -29,11 +29,38 @@ const LABEL: Point = (150.0, 44.0);
 
 const SLIDER: Rect = rect(440.0, 456.0, 256.0, 30.0);
 const KNOB: f32 = 18.0;
+
+/// The row of programs, between the title and the buttons.
+const ROW: Rect = rect(142.0, 11.0, 480.0, 30.0);
+const ALL_WIDTH: f32 = 40.0;
+const PROGRAM_WIDTH: f32 = 30.0;
+const MORE_WIDTH: f32 = 46.0;
+const GAP: f32 = 4.0;
+/// The selected program shows its name after the icon, in a button this wide
+/// at most. It needs the width of the name and this much more.
+const NAME_BUTTON: f32 = 180.0;
+const NAME_EXTRA: f32 = 46.0;
+/// Where the name starts in the button of the selected program.
+const NAME_X: f32 = 31.0;
+const STATUS: Rect = rect(24.0, 394.0, 206.0, 20.0);
+const UNDO: Rect = rect(236.0, 390.0, 54.0, 28.0);
+const GESTURES: Rect = rect(440.0, 390.0, 256.0, 28.0);
+/// The settings that get faint when gestures are off in the selected program.
+const SETTINGS: Rect = rect(12.0, 424.0, 696.0, 168.0);
 /// The actions are in rows of this many.
 const COLUMNS: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Id {
+    /// A program in the row, or `None` for the normal setup.
+    App(Option<usize>),
+    /// The menu of the programs that left the row.
+    More,
+    /// The menu to add a program.
+    Add,
+    Undo,
+    /// The switch for the gestures in the selected program.
+    Gestures,
     Edge(Edge),
     Action(Action),
     Width,
@@ -42,7 +69,6 @@ pub enum Id {
     Forward,
     Back,
     Screen(Screen),
-    Apps,
     LevelBar,
     Startup,
     General,
@@ -51,6 +77,8 @@ pub enum Id {
 
 pub struct View {
     pub config: Config,
+    /// The program that the settings are for, or `None` for the normal setup.
+    pub app: Option<usize>,
     pub selected: Edge,
     /// Whether the settings for all edges replace the ones for one edge.
     pub general: bool,
@@ -63,12 +91,45 @@ pub struct View {
     pub problem: Option<String>,
     pub light: bool,
     pad: Pad,
+    /// One for each program in `config`.
+    entries: Vec<Entry>,
+    drag: Option<Drag>,
     /// Everything except the dots, lights and labels, which can move or change
     /// for every frame. `None` after a change.
     still: Option<Canvas>,
     /// The window and the pad without any controls. `None` after a change of
     /// the size, the theme or the touchpad.
     empty: Option<Canvas>,
+}
+
+/// A program in the row, with what it takes to draw it.
+struct Entry {
+    program: String,
+    product: Option<String>,
+    name: String,
+    /// How wide the name is on one line.
+    name_width: f32,
+    /// How wide the button is when the program is selected.
+    button: f32,
+    icon: Option<Canvas>,
+    /// Whether the icon was looked for.
+    loaded: bool,
+}
+
+/// A drag of the slider and the settings from before it.
+struct Drag {
+    app: Option<usize>,
+    edge: Edge,
+    before: Config,
+}
+
+/// Where the buttons of the row are.
+struct Row {
+    /// The programs in the row, after the one for all of them.
+    shown: Vec<(Option<usize>, Rect)>,
+    /// The button for the programs that left the row, and how many left.
+    more: Option<(Rect, usize)>,
+    add: Rect,
 }
 
 struct Colors {
@@ -140,21 +201,26 @@ fn contains(r: Rect, x: f32, y: f32) -> bool {
 impl View {
     /// `pad` is the size of the touchpad in millimetres.
     pub fn new(config: Config, pad: (f64, f64), light: bool) -> Self {
-        let pad = Pad::new(pad, &widths(&config));
-        Self {
+        let pad = Pad::new(pad, &widths(&config, None));
+        let mut view = Self {
             config,
+            app: None,
             selected: Edge::Left,
             general: false,
             hover: None,
-            focus: Id::Edge(Edge::Left),
+            focus: Id::App(None),
             show_focus: false,
             capturing: None,
             problem: None,
             light,
             pad,
+            entries: Vec::new(),
+            drag: None,
             still: None,
             empty: None,
-        }
+        };
+        view.refresh();
+        view
     }
 
     /// Call this after a change to anything except the touches.
@@ -170,7 +236,7 @@ impl View {
 
     pub fn touch(&mut self, pad: (f64, f64), contacts: &[Contact]) {
         if !self.pad.is_size(pad.0, pad.1) {
-            self.pad = Pad::new(pad, &widths(&self.config));
+            self.pad = Pad::new(pad, &self.widths());
             self.restyled();
         }
         self.pad.touch(contacts);
@@ -178,20 +244,263 @@ impl View {
 
     /// Returns whether anything still moves.
     pub fn step(&mut self, seconds: f32, animate: bool) -> bool {
-        self.pad.step(&widths(&self.config), seconds, animate)
+        self.pad.step(&self.widths(), seconds, animate)
     }
 
     /// Whether a change of a width has started a movement.
     pub fn is_resizing(&self) -> bool {
-        self.pad.is_resizing(&widths(&self.config))
+        self.pad.is_resizing(&self.widths())
     }
 
-    pub fn edge(&self) -> &EdgeSettings {
-        self.config.edge(self.selected)
+    /// The settings of the selected edge, with the changes of the selected program.
+    pub fn edge(&self) -> EdgeSettings {
+        self.config.edge_in(self.app, self.selected)
     }
 
-    pub fn edge_mut(&mut self) -> &mut EdgeSettings {
-        self.config.edge_mut(self.selected)
+    /// Changes the selected edge of the selected program, or of the normal setup.
+    pub fn set(&mut self, change: EdgeChange) {
+        self.config.set_edge(self.app, self.selected, change);
+    }
+
+    fn widths(&self) -> Widths {
+        widths(&self.config, self.app)
+    }
+
+    /// What a program changes in an edge, or `None` if it changes nothing.
+    fn change_in(&self, edge: Edge) -> Option<&EdgeChange> {
+        let app = self.config.apps.get(self.app?)?;
+        Some(app.edge(edge)).filter(|change| **change != EdgeChange::default())
+    }
+
+    /// What the selected program changes in the selected edge.
+    fn change(&self) -> Option<&EdgeChange> {
+        self.change_in(self.selected)
+    }
+
+    /// Removes the changes of the selected program in the selected edge.
+    pub fn undo(&mut self) {
+        let app = self.app.and_then(|i| self.config.apps.get_mut(i));
+        if let Some(app) = app {
+            *app.edge_mut(self.selected) = EdgeChange::default();
+        }
+    }
+
+    /// Selects a program, or the normal setup for `None`.
+    pub fn select(&mut self, app: Option<usize>) {
+        self.app = app.filter(|&i| i < self.config.apps.len());
+        self.general = false;
+        self.capturing = None;
+        if matches!(self.focus, Id::App(_)) {
+            self.focus = Id::App(self.app);
+        }
+    }
+
+    pub fn add_app(&mut self, app: App) {
+        self.config.apps.push(app);
+        self.refresh();
+        self.select(Some(self.config.apps.len() - 1));
+    }
+
+    /// Removes the selected program and selects the normal setup.
+    pub fn remove_app(&mut self) -> Option<App> {
+        let i = self.app.filter(|&i| i < self.config.apps.len())?;
+        let app = self.config.apps.remove(i);
+        self.refresh();
+        self.select(None);
+        Some(app)
+    }
+
+    /// Takes new settings, from an edit of the file. The selected program stays
+    /// selected if it is still there.
+    pub fn replace(&mut self, config: Config) {
+        let was = self.app.and_then(|i| self.config.apps.get(i));
+        let was = was.map(|app| (app.program.clone(), app.product.clone()));
+        self.config = config;
+        self.app = was.and_then(|(program, product)| {
+            let same = |app: &App| {
+                let similar = product.as_deref().is_some_and(|p| app.names_product(p));
+                app.program.eq_ignore_ascii_case(&program) && (app.product == product || similar)
+            };
+            self.config.apps.iter().position(same)
+        });
+        if self.app.is_none() {
+            self.capturing = None;
+        }
+        self.refresh();
+        if matches!(self.focus, Id::App(_)) {
+            self.focus = Id::App(self.app);
+        }
+    }
+
+    /// Looks up the names of the programs again. Programs that stay keep their icons.
+    fn refresh(&mut self) {
+        let measure = Canvas::new(1, 1);
+        let mut old = std::mem::take(&mut self.entries);
+        for app in &self.config.apps {
+            let same = |e: &Entry| e.program == app.program && e.product == app.product;
+            let entry = match old.iter().position(same) {
+                Some(i) => old.swap_remove(i),
+                None => {
+                    let name = app_name(app);
+                    let name_width = measure.text_width(&name, name_style(1.0));
+                    Entry {
+                        program: app.program.clone(),
+                        product: app.product.clone(),
+                        // One pixel more, so that rounding does not shorten the text.
+                        button: (name_width + 1.0 + NAME_EXTRA).ceil().min(NAME_BUTTON),
+                        name,
+                        name_width,
+                        icon: None,
+                        loaded: false,
+                    }
+                }
+            };
+            self.entries.push(entry);
+        }
+    }
+
+    /// Gives each program without an icon the one that `load` finds.
+    pub fn load_icons(&mut self, mut load: impl FnMut(&App) -> Option<Canvas>) {
+        for (entry, app) in self.entries.iter_mut().zip(&self.config.apps) {
+            if !entry.loaded {
+                entry.icon = load(app);
+                entry.loaded = true;
+            }
+        }
+    }
+
+    /// The name and the icon of a program, with the size in pixels of the icon.
+    pub fn menu_entry(&self, app: usize, size: i32) -> Option<(String, Canvas)> {
+        let entry = self.entries.get(app)?;
+        Some((
+            entry.name.clone(),
+            small_icon(entry.icon.as_ref(), &entry.name, size),
+        ))
+    }
+
+    /// The programs in the row and the ones that left it. Programs leave from
+    /// the end, but never the selected one.
+    fn layout(&self) -> (Vec<usize>, Vec<usize>) {
+        let selected = self.app.filter(|&i| i < self.entries.len());
+        let width = |i: usize| {
+            if Some(i) == selected {
+                self.entries[i].button
+            } else {
+                PROGRAM_WIDTH
+            }
+        };
+        let mut shown: Vec<usize> = (0..self.entries.len()).collect();
+        let mut left = Vec::new();
+        loop {
+            let more = if left.is_empty() { 0.0 } else { MORE_WIDTH };
+            let buttons = shown.iter().map(|&i| width(i)).sum::<f32>();
+            let count = 2 + shown.len() + usize::from(!left.is_empty());
+            let total = ALL_WIDTH + buttons + more + PROGRAM_WIDTH + GAP * (count - 1) as f32;
+            let leaving = shown.iter().rposition(|&i| Some(i) != selected);
+            match leaving {
+                Some(at) if total > ROW.w => left.insert(0, shown.remove(at)),
+                _ => return (shown, left),
+            }
+        }
+    }
+
+    /// The name of the selected program.
+    pub fn selected_name(&self) -> Option<String> {
+        Some(self.entries.get(self.app?)?.name.clone())
+    }
+
+    /// The programs that left the row.
+    pub fn left_out(&self) -> Vec<usize> {
+        self.layout().1
+    }
+
+    fn row(&self) -> Row {
+        let (shown, left) = self.layout();
+        let mut x = ROW.x;
+        let mut next = |w: f32| {
+            let place = rect(x, ROW.y, w, ROW.h);
+            x += w + GAP;
+            place
+        };
+        let mut places = vec![(None, next(ALL_WIDTH))];
+        for i in shown {
+            let wide = self.app == Some(i);
+            places.push((
+                Some(i),
+                next(if wide {
+                    self.entries[i].button
+                } else {
+                    PROGRAM_WIDTH
+                }),
+            ));
+        }
+        let more = (!left.is_empty()).then(|| (next(MORE_WIDTH), left.len()));
+        Row {
+            shown: places,
+            more,
+            add: next(PROGRAM_WIDTH),
+        }
+    }
+
+    /// The name of a program in a box under the row, for a program that is
+    /// pointed at or has the focus, if its button does not show the whole name.
+    fn tooltip(&self) -> Option<(Rect, &str)> {
+        let Some(Id::App(Some(i))) = self.hover.or(self.show_focus.then_some(self.focus)) else {
+            return None;
+        };
+        let entry = self.entries.get(i)?;
+        let whole = entry.button >= entry.name_width + NAME_EXTRA;
+        if self.app == Some(i) && whole {
+            return None;
+        }
+        let place = self.place(Id::App(Some(i)))?;
+        let w = (entry.name_width + 20.0).ceil();
+        let x = place.x.min(WIDTH - 20.0 - w);
+        Some((rect(x, ROW.y + ROW.h + 4.0, w, 24.0), &entry.name))
+    }
+
+    /// Starts a drag of the slider for the selected edge.
+    pub fn begin_drag(&mut self, x: f32) {
+        self.drag = Some(Drag {
+            app: self.app,
+            edge: self.selected,
+            before: self.config.clone(),
+        });
+        self.drag_to(x);
+    }
+
+    /// Returns whether the width changed. The drag stays with the program and
+    /// the edge where it began.
+    pub fn drag_to(&mut self, x: f32) -> bool {
+        let width = self.width_at(x);
+        let Some(drag) = &self.drag else {
+            return false;
+        };
+        let (app, edge) = (drag.app, drag.edge);
+        let old = self.config.edge_in(app, edge).width_mm;
+        let change = EdgeChange {
+            width_mm: Some(width),
+            ..Default::default()
+        };
+        self.config.set_edge(app, edge, change);
+        old != width
+    }
+
+    pub fn is_dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+
+    /// Ends the drag. Returns `None` if there was none, and whether the width
+    /// is another one than it was at the start. If not, the settings are exactly
+    /// the ones from before, so that a program keeps following the normal width.
+    pub fn end_drag(&mut self) -> Option<bool> {
+        let drag = self.drag.take()?;
+        let width = |config: &Config| config.edge_in(drag.app, drag.edge).width_mm;
+        let moved = width(&self.config) != width(&drag.before);
+        if !moved {
+            self.config = drag.before;
+        }
+        Some(moved)
     }
 
     pub fn knob(&self, width: f64) -> Point {
@@ -216,17 +525,31 @@ impl View {
 
     /// Every control on screen, in the order that Tab visits them.
     pub fn controls(&self) -> Vec<(Id, Rect)> {
-        let mut all: Vec<_> = [Edge::Left, Edge::Top, Edge::Right, Edge::Bottom]
-            .map(|edge| (Id::Edge(edge), self.label(edge).0))
-            .into();
+        let row = self.row();
+        let mut all: Vec<_> = row
+            .shown
+            .iter()
+            .map(|&(app, r)| (Id::App(app), r))
+            .collect();
+        all.extend(row.more.map(|(r, _)| (Id::More, r)));
+        all.push((Id::Add, row.add));
+        all.extend(
+            [Edge::Left, Edge::Top, Edge::Right, Edge::Bottom]
+                .map(|edge| (Id::Edge(edge), self.label(edge).0)),
+        );
+        if self.app.is_some() && !self.general {
+            if self.change().is_some() {
+                all.push((Id::Undo, UNDO));
+            }
+            all.push((Id::Gestures, GESTURES));
+        }
         if self.general {
             for (i, screen) in SCREENS.into_iter().enumerate() {
                 let place = rect(40.0 + i as f32 * 102.0, 455.0, 96.0, 38.0);
                 all.push((Id::Screen(screen), place));
             }
-            all.push((Id::Apps, rect(380.0, 455.0, 300.0, 38.0)));
-            all.push((Id::LevelBar, rect(40.0, 520.0, 300.0, 38.0)));
-            all.push((Id::Startup, rect(380.0, 520.0, 300.0, 38.0)));
+            all.push((Id::LevelBar, rect(380.0, 446.0, 300.0, 38.0)));
+            all.push((Id::Startup, rect(380.0, 496.0, 300.0, 38.0)));
         } else {
             for (i, action) in Action::ALL.into_iter().enumerate() {
                 let x = 24.0 + (i % COLUMNS) as f32 * 100.0;
@@ -266,7 +589,7 @@ impl View {
             bend_x - 22.0 - w
         };
         let x = x.clamp(20.0, WIDTH - 20.0 - w);
-        let y = (bend_y - 14.0).clamp(48.0, 372.0);
+        let y = (bend_y - 14.0).clamp(62.0, 372.0);
         let text = if callout.to_right { x } else { x + w };
         // A label at the side of the window pushes the bend back.
         let end = if callout.to_right {
@@ -289,19 +612,47 @@ impl View {
         let mut controls = self.controls().into_iter();
         let control = controls.find(|&(_, r)| contains(r, x, y));
         control.map(|(id, _)| id).or_else(|| {
-            let edge = self.pad.hit((x, y), &widths(&self.config));
+            let edge = self.pad.hit((x, y), &self.widths());
             edge.map(Id::Edge)
         })
     }
 
     fn is_chosen(&self, id: Id) -> bool {
         match id {
+            Id::App(app) => self.app == app,
             Id::Edge(edge) => self.selected == edge,
             Id::Action(action) => self.edge().action == action,
             Id::Direction(reversed) => self.edge().reversed == reversed,
             Id::General => self.general,
             Id::Screen(screen) => self.config.brightness_screen == screen,
             _ => false,
+        }
+    }
+
+    /// Whether the setting of a control comes from the normal setup, because
+    /// the selected program does not change it.
+    fn is_inherited(&self, id: Id) -> bool {
+        let Some(app) = self.app.and_then(|i| self.config.apps.get(i)) else {
+            return false;
+        };
+        let change = app.edge(self.selected);
+        match id {
+            Id::Action(_) => change.action.is_none(),
+            Id::Direction(_) => change.reversed.is_none(),
+            Id::Width => change.width_mm.is_none(),
+            Id::Forward => change.forward.is_none(),
+            Id::Back => change.back.is_none(),
+            _ => false,
+        }
+    }
+
+    /// How a choice looks. A chosen one that comes from the normal setup is
+    /// dashed instead of solid.
+    fn look(&self, id: Id) -> Look {
+        match (self.is_chosen(id), self.is_inherited(id)) {
+            (false, _) => Look::Plain,
+            (true, true) => Look::Inherited,
+            (true, false) => Look::Chosen,
         }
     }
 
@@ -346,7 +697,7 @@ impl View {
             self.still = Some(self.draw_still(scale));
         }
         let mut canvas = copy(self.still.as_ref().unwrap());
-        let widths = widths(&self.config);
+        let widths = self.widths();
         self.pad.draw_moving(
             &mut canvas,
             &widths,
@@ -362,6 +713,11 @@ impl View {
         };
         for edge in EDGES {
             self.draw_label(&mut painter, edge);
+        }
+        if let Some((place, name)) = self.tooltip() {
+            let c = painter.colors;
+            painter.fill(place, 8.0, c.text);
+            painter.text(name, FONT, 11.5, Align::Center, place, c.on_text);
         }
         painter.canvas
     }
@@ -399,7 +755,7 @@ impl View {
             colors,
         };
         if let Some(problem) = &self.problem {
-            let place = rect(40.0, 406.0, 640.0, 18.0);
+            let place = rect(40.0, 384.0, 640.0, 18.0);
             p.text(problem, FONT, 12.0, Align::Center, place, colors.problem);
         }
         let controls = self.controls();
@@ -409,7 +765,6 @@ impl View {
         };
         if self.general {
             heading("Brightness changes", 40.0, 430.0, 18.0);
-            heading("Gestures are off in", 380.0, 430.0, 18.0);
         } else if self.edge().action != Action::Off {
             let place = rect(440.0, 434.0, 256.0, 18.0);
             p.text("Width", BOLD, 13.0, Align::Left, place, colors.text);
@@ -425,8 +780,18 @@ impl View {
                 p.text(text, FONT, 12.5, Align::Center, place, colors.dim);
             }
         }
-        for (id, place) in controls {
+        if self.app.is_some() && !self.general {
+            self.draw_status(&mut p);
+        }
+        for &(id, place) in &controls {
             self.draw_control(&mut p, id, place);
+        }
+        let off = self.app.and_then(|i| self.config.apps.get(i));
+        if off.is_some_and(|app| !app.gestures) && !self.general {
+            // The settings still work, so the window colour only lies over them.
+            p.fill(SETTINGS, 0.0, colors.window & 0x00_FF_FF_FF | 0xA6_00_00_00);
+        }
+        for (id, place) in controls {
             if self.show_focus && self.focus == id {
                 let ring = rect(place.x - 3.0, place.y - 3.0, place.w + 6.0, place.h + 6.0);
                 p.outline(ring, 13.0, 2.0, colors.text);
@@ -435,11 +800,25 @@ impl View {
         p.canvas
     }
 
+    /// Says whether the selected program changes the selected edge.
+    fn draw_status(&self, p: &mut Painter) {
+        let c = p.colors;
+        let name = self
+            .app
+            .and_then(|i| self.entries.get(i))
+            .map_or("", |e| &e.name);
+        let (text, color) = match self.change() {
+            Some(_) => (format!("Changed for {name}"), c.touched),
+            None => ("Same as all apps".to_string(), c.dim),
+        };
+        p.text(&text, FONT, 12.0, Align::Left, STATUS, color);
+    }
+
     /// The line from a strip to the name of what it does.
     fn draw_label(&self, p: &mut Painter, edge: Edge) {
         let c = p.colors;
         let (place, line) = self.label(edge);
-        let settings = self.config.edge(edge);
+        let settings = self.config.edge_in(self.app, edge);
         let bright = self.selected == edge || self.hover == Some(Id::Edge(edge));
         let (name, line_color) = if self.pad.is_lit(edge) {
             (c.touched, c.touched)
@@ -463,7 +842,18 @@ impl View {
         let above = rect(place.x, place.y + 3.0, place.w, 21.0);
         p.text(action_name(settings.action), BOLD, 17.0, align, above, name);
         let below = rect(place.x, place.y + 24.0, place.w, 16.0);
-        p.text(&hint(edge, settings), FONT, 11.5, align, below, c.dim);
+        p.text(&hint(edge, &settings), FONT, 11.5, align, below, c.dim);
+        if self.change_in(edge).is_some() {
+            // The dot is where the text begins.
+            let (dot, text) = match align {
+                Align::Right => (place.x + place.w - 3.5, place.x),
+                _ => (place.x + 3.5, place.x + 11.0),
+            };
+            let (y, w) = (place.y - 10.0, place.w - 11.0);
+            p.fill(rect(dot - 3.5, y - 3.5, 7.0, 7.0), 3.5, c.touched);
+            let text = rect(text, y - 7.0, w, 14.0);
+            p.text("Changed here", FONT, 10.0, align, text, c.touched);
+        }
     }
 
     fn draw_control(&self, p: &mut Painter, id: Id, place: Rect) {
@@ -472,10 +862,72 @@ impl View {
         match id {
             // The labels are drawn with the parts that move.
             Id::Edge(_) => {}
+            Id::App(None) => {
+                let color = p.button(place, 10.0, self.app.is_none(), hover);
+                p.text("All", BOLD, 11.5, Align::Center, place, color);
+            }
+            Id::App(Some(i)) => {
+                let Some(entry) = self.entries.get(i) else {
+                    return;
+                };
+                let selected = self.app == Some(i);
+                let color = p.button(place, 10.0, selected, hover);
+                let icon = rect(place.x + 5.0, place.y + 5.0, 20.0, 20.0);
+                match &entry.icon {
+                    Some(image) => p.image(image, icon),
+                    None => {
+                        let letter: String = entry
+                            .name
+                            .chars()
+                            .take(1)
+                            .flat_map(char::to_uppercase)
+                            .collect();
+                        p.text(&letter, BOLD, 13.0, Align::Center, icon, color);
+                    }
+                }
+                if selected {
+                    let name = rect(place.x + NAME_X, place.y, place.w - NAME_X - 10.0, place.h);
+                    p.text(&entry.name, BOLD, 11.5, Align::Left, name, color);
+                }
+            }
+            Id::More => {
+                let color = p.button(place, 10.0, false, hover);
+                let left = self.row().more.map_or(0, |(_, left)| left);
+                let count = rect(place.x + 6.0, place.y, 26.0, place.h);
+                p.text(&format!("+{left}"), BOLD, 11.5, Align::Center, count, color);
+                let (x, y) = (place.x + place.w - 9.0, place.y + place.h / 2.0);
+                p.line(
+                    &[(x - 3.5, y - 1.5), (x, y + 2.0), (x + 3.5, y - 1.5)],
+                    1.6,
+                    color,
+                );
+            }
+            Id::Add => {
+                let color = p.button(place, 10.0, false, hover);
+                let (x, y) = (place.x + place.w / 2.0, place.y + place.h / 2.0);
+                p.line(&[(x - 5.0, y), (x + 5.0, y)], 1.8, color);
+                p.line(&[(x, y - 5.0), (x, y + 5.0)], 1.8, color);
+            }
+            Id::Undo => {
+                if hover {
+                    p.fill(place, 8.0, p.colors.hover);
+                }
+                p.text("Undo", BOLD, 12.0, Align::Center, place, p.colors.text);
+            }
+            Id::Gestures => {
+                let app = self.app.and_then(|i| self.config.apps.get(i));
+                let on = app.is_none_or(|app| app.gestures);
+                let text = if on {
+                    "Gestures are on here"
+                } else {
+                    "Gestures are off here"
+                };
+                p.toggle(text, on, place, hover);
+            }
             Id::General => p.icon_button(icons::GENERAL, place, self.general, hover),
             Id::Close => p.icon_button(icons::CLOSE, place, false, hover),
             Id::Action(action) => {
-                let color = p.button(place, 14.0, self.is_chosen(id), hover);
+                let color = p.button(place, 14.0, self.look(id), hover);
                 let (x, y) = (place.x + 9.0, place.y + 10.0);
                 p.icon(action_icon(action), x, y, 21.0, color);
                 let name = rect(x, place.y + 41.0, place.w - 11.0, 16.0);
@@ -489,13 +941,21 @@ impl View {
                 p.fill(rect(place.x, track_y, place.w, 6.0), 3.0, rest);
                 p.fill(rect(place.x, track_y, knob.0 - place.x, 6.0), 3.0, c.text);
                 let r = KNOB / 2.0;
-                p.fill(rect(knob.0 - r, knob.1 - r, KNOB, KNOB), r, c.text);
+                let ball = rect(knob.0 - r, knob.1 - r, KNOB, KNOB);
+                p.fill(ball, r, c.text);
+                if self.is_inherited(id) {
+                    // A ring, because the width is not the program's own.
+                    p.fill(
+                        rect(ball.x + 3.0, ball.y + 3.0, KNOB - 6.0, KNOB - 6.0),
+                        r - 3.0,
+                        c.window,
+                    );
+                }
             }
             Id::Direction(reversed) => {
-                let chosen = self.is_chosen(id);
-                let color = p.button(place, 10.0, chosen, hover);
+                let color = p.button(place, 10.0, self.look(id), hover);
                 let (way, _) = directions(self.selected, reversed);
-                let text = if chosen {
+                let text = if self.is_chosen(id) {
                     result(self.selected, edge.action)
                 } else {
                     way
@@ -519,20 +979,6 @@ impl View {
                 let on = self.config.start_with_windows;
                 p.toggle("Start with Windows", on, place, hover);
             }
-            Id::Apps => {
-                let off = self.config.apps.iter().filter(|app| !app.gestures);
-                let apps: Vec<_> = off.map(|app| app.program.as_str()).collect();
-                let text = if apps.is_empty() {
-                    "No apps".to_string()
-                } else {
-                    apps.join(", ")
-                };
-                let color = p.button(place, 10.0, false, hover);
-                let inner = rect(place.x + 14.0, place.y, place.w - 48.0, place.h);
-                p.text(&text, BOLD, 12.0, Align::Left, inner, color);
-                let x = place.x + place.w - 28.0;
-                p.icon(icons::MORE, x, place.y + 12.0, 14.0, color);
-            }
             Id::Forward | Id::Back => {
                 let (shortcut, reversed) = if id == Id::Forward {
                     (&edge.forward, edge.reversed)
@@ -545,7 +991,17 @@ impl View {
                     Some(shortcut) => shortcut.to_string(),
                     None => "Not set".to_string(),
                 };
-                let color = p.button(place, 10.0, capturing, hover);
+                let look = match (
+                    self.app.is_some(),
+                    shortcut.is_some(),
+                    self.is_inherited(id),
+                ) {
+                    _ if capturing => Look::Chosen,
+                    (true, true, true) => Look::Inherited,
+                    (true, true, false) => Look::Chosen,
+                    _ => Look::Plain,
+                };
+                let color = p.button(place, 10.0, look, hover);
                 let (way, _) = directions(self.selected, reversed);
                 p.icon_and_text(way_icon(way), &text, place, color);
             }
@@ -553,9 +1009,9 @@ impl View {
     }
 }
 
-fn widths(config: &Config) -> Widths {
+fn widths(config: &Config, app: Option<usize>) -> Widths {
     EDGES.map(|edge| {
-        let settings = config.edge(edge);
+        let settings = config.edge_in(app, edge);
         (settings.action != Action::Off).then_some(settings.width_mm as f32)
     })
 }
@@ -563,6 +1019,55 @@ fn widths(config: &Config) -> Widths {
 fn copy(from: &Canvas) -> Canvas {
     let mut canvas = Canvas::new(from.width, from.height);
     canvas.pixels_mut().copy_from_slice(from.pixels());
+    canvas
+}
+
+/// The name of a program, from its product without numbers or from its file.
+pub fn display_name(program: &str, product: Option<&str>) -> String {
+    let product = product.map(without_numbers).filter(|p| !p.is_empty());
+    product.unwrap_or_else(|| match program.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() && ext.eq_ignore_ascii_case("exe") => {
+            stem.to_string()
+        }
+        _ => program.to_string(),
+    })
+}
+
+fn app_name(app: &App) -> String {
+    display_name(&app.program, app.product.as_deref())
+}
+
+fn name_style(scale: f32) -> Style {
+    Style {
+        font: BOLD,
+        size: 11.5 * scale,
+        align: Align::Left,
+        wrap: false,
+    }
+}
+
+/// An icon for a menu: the icon smaller, or the first letter of the name on grey.
+pub fn small_icon(icon: Option<&Canvas>, name: &str, size: i32) -> Canvas {
+    let mut canvas = Canvas::new(size, size);
+    let whole = Rect {
+        x: 0.0,
+        y: 0.0,
+        w: size as f32,
+        h: size as f32,
+    };
+    if let Some(icon) = icon {
+        canvas.image(icon, whole);
+        return canvas;
+    }
+    canvas.fill(whole, size as f32 / 4.0, 0xFF_80_88_90);
+    let letter: String = name.chars().take(1).flat_map(char::to_uppercase).collect();
+    let style = Style {
+        font: BOLD,
+        size: size as f32 * 0.7,
+        align: Align::Center,
+        wrap: false,
+    };
+    canvas.text(&letter, style, whole, 0xFF_FF_FF_FF);
     canvas
 }
 
@@ -666,6 +1171,21 @@ fn draw_window_shadow(canvas: &mut Canvas, scale: f32) {
     }
 }
 
+/// How a button looks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Look {
+    Plain,
+    Chosen,
+    /// Chosen, but by the normal setup and not by the program.
+    Inherited,
+}
+
+impl From<bool> for Look {
+    fn from(chosen: bool) -> Self {
+        if chosen { Look::Chosen } else { Look::Plain }
+    }
+}
+
 /// Draws with sizes at 100% scaling.
 struct Painter {
     canvas: Canvas,
@@ -688,6 +1208,17 @@ impl Painter {
         self.canvas.outline(place, radius * s, thickness * s, color);
     }
 
+    fn dashed_outline(&mut self, r: Rect, radius: f32, thickness: f32, color: u32) {
+        let (place, s) = (self.scaled(r), self.scale);
+        self.canvas
+            .dashed_outline(place, radius * s, thickness * s, color);
+    }
+
+    fn image(&mut self, image: &Canvas, r: Rect) {
+        let place = self.scaled(r);
+        self.canvas.image(image, place);
+    }
+
     fn text(&mut self, text: &str, font: PCWSTR, size: f32, align: Align, r: Rect, color: u32) {
         let style = Style {
             font,
@@ -706,14 +1237,21 @@ impl Painter {
     }
 
     /// Fills a button and returns the colour for what is on it.
-    fn button(&mut self, r: Rect, radius: f32, chosen: bool, hover: bool) -> u32 {
+    fn button(&mut self, r: Rect, radius: f32, look: impl Into<Look>, hover: bool) -> u32 {
         let c = self.colors;
-        let (back, front) = match (chosen, hover) {
-            (true, _) => (c.text, c.on_text),
-            (false, true) => (c.hover, c.text),
-            (false, false) => (c.control, c.dim),
+        let look = look.into();
+        let (back, front) = match (look, hover) {
+            (Look::Chosen, _) => (c.text, c.on_text),
+            (Look::Inherited, false) => (c.control, c.text),
+            (_, true) => (c.hover, c.text),
+            (Look::Plain, false) => (c.control, c.dim),
         };
         self.fill(r, radius, back);
+        if look == Look::Inherited {
+            // Inside the button, so that the outline is not cut by its neighbours.
+            let inner = rect(r.x + 0.75, r.y + 0.75, r.w - 1.5, r.h - 1.5);
+            self.dashed_outline(inner, radius - 0.75, 1.5, c.text);
+        }
         front
     }
 
@@ -775,22 +1313,70 @@ impl Painter {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Once;
+
     use super::*;
 
+    const PAD: (f64, f64) = (117.0, 72.0);
+
+    fn fonts() {
+        static ADDED: Once = Once::new();
+        ADDED.call_once(|| crate::canvas::add_fonts(&FONT_FILES));
+    }
+
     fn view() -> View {
-        View::new(Config::default(), (117.0, 72.0), true)
+        fonts();
+        View::new(Config::default(), PAD, true)
+    }
+
+    /// A normal setup and `count` programs that each have a name and a product.
+    fn programs(count: usize) -> Config {
+        let mut config = Config::default();
+        config.apps = (0..count)
+            .map(|i| {
+                App::new(
+                    format!("program{i}.exe"),
+                    Some(format!("Program number {i}")),
+                )
+            })
+            .collect();
+        config
+    }
+
+    fn view_with(config: Config) -> View {
+        fonts();
+        View::new(config, PAD, true)
+    }
+
+    fn change(action: Action) -> EdgeChange {
+        EdgeChange {
+            action: Some(action),
+            ..Default::default()
+        }
+    }
+
+    fn width(width_mm: f64) -> EdgeChange {
+        EdgeChange {
+            width_mm: Some(width_mm),
+            ..Default::default()
+        }
     }
 
     #[test]
     fn a_click_finds_every_control() {
-        let mut view = view();
+        let mut view = view_with(programs(3));
         view.config.left.action = Action::Shortcuts;
-        for general in [false, true] {
-            view.general = general;
-            for (id, r) in view.controls() {
-                assert!(r.x >= 0.0 && r.x + r.w <= WIDTH, "{id:?}");
-                assert!(r.y >= 0.0 && r.y + r.h <= HEIGHT, "{id:?}");
-                assert_eq!(view.hit(r.x + r.w / 2.0, r.y + r.h / 2.0), Some(id));
+        view.config.apps[0].left = change(Action::Zoom);
+        for app in [None, Some(0), Some(1)] {
+            view.select(app);
+            for general in [false, true] {
+                view.general = general;
+                for (id, r) in view.controls() {
+                    assert!(r.x >= 0.0 && r.x + r.w <= WIDTH, "{id:?}");
+                    assert!(r.y >= 0.0 && r.y + r.h <= HEIGHT, "{id:?}");
+                    let hit = view.hit(r.x + r.w / 2.0, r.y + r.h / 2.0);
+                    assert_eq!(hit, Some(id), "{app:?} {general}");
+                }
             }
         }
     }
@@ -808,6 +1394,30 @@ mod tests {
                         || b.y + b.h <= a.y;
                     assert!(apart, "{size:?}: {a:?} {b:?}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn labels_stay_clear_of_the_row_and_the_status_line() {
+        for size in [
+            (117.0, 72.0),
+            (160.0, 100.0),
+            (90.0, 60.0),
+            (150.0, 75.0),
+            (170.0, 110.0),
+        ] {
+            let mut view = View::new(programs(2), size, true);
+            view.select(Some(0));
+            for edge in EDGES {
+                let (place, _) = view.label(edge);
+                // The line that says what changed is 14 pixels above the name.
+                assert!(place.y - 14.0 >= ROW.y + ROW.h + 4.0, "{size:?} {edge:?}");
+                // The text of the label ends 40 pixels below its top.
+                assert!(
+                    place.y + 40.0 <= STATUS.y - 2.0,
+                    "{size:?} {edge:?} {place:?}"
+                );
             }
         }
     }
@@ -866,28 +1476,356 @@ mod tests {
         assert_eq!(view.next_choice(false, false), Id::Width);
     }
 
+    /// The stops of Tab in order, starting at the first one.
+    fn tab_stops(view: &mut View) -> Vec<Id> {
+        view.focus = Id::Close;
+        let first = view.next_group(false);
+        view.focus = first;
+        let mut seen = vec![first];
+        loop {
+            view.focus = view.next_group(false);
+            if view.focus == first {
+                return seen;
+            }
+            seen.push(view.focus);
+            assert!(seen.len() < 40, "Tab never comes back: {seen:?}");
+        }
+    }
+
     #[test]
     fn tab_visits_each_setting_once() {
         let mut view = view();
-        let mut seen = Vec::new();
-        for _ in 0..6 {
-            seen.push(view.focus);
-            view.focus = view.next_group(false);
+        let stops = tab_stops(&mut view);
+        let kinds: Vec<_> = stops.iter().map(discriminant).collect();
+        for (i, kind) in kinds.iter().enumerate() {
+            assert!(!kinds[..i].contains(kind), "{stops:?}");
         }
-        assert_eq!(view.focus, Id::Edge(Edge::Left));
-        assert!(seen.contains(&Id::Action(Action::Volume)));
-        assert_eq!(view.next_group(true), Id::Close);
+        assert_eq!(stops[0], Id::App(None));
+        assert_eq!(stops[1], Id::Add);
+        assert_eq!(stops[2], Id::Edge(Edge::Left));
+        assert!(stops.contains(&Id::Action(Action::Volume)));
+        assert_eq!(view.next_group(true), *stops.last().unwrap());
+        assert_eq!(*stops.last().unwrap(), Id::Close);
+        view.focus = Id::Edge(Edge::Left);
         assert_eq!(view.next_choice(false, true), Id::Edge(Edge::Top));
         view.focus = Id::Action(Action::Brightness);
         assert_eq!(view.next_choice(false, true), Id::Action(Action::Zoom));
         assert_eq!(view.next_choice(true, false), Id::Action(Action::Volume));
     }
 
+    #[test]
+    fn tab_reaches_the_controls_of_a_program() {
+        let mut config = programs(12);
+        config.apps[2].gestures = false;
+        let mut view = view_with(config);
+        view.select(Some(2));
+        let plain = tab_stops(&mut view);
+        // Nothing is changed, so there is nothing to undo.
+        assert!(!plain.contains(&Id::Undo));
+        assert!(plain.contains(&Id::Gestures) && plain.contains(&Id::More));
+        assert!(plain.contains(&Id::Add));
+
+        view.set(change(Action::Zoom));
+        let stops = tab_stops(&mut view);
+        let at = |id| stops.iter().position(|&s| s == id).unwrap();
+        // The row first, then the edges, then Undo and the switch, then the rest.
+        assert!(at(Id::App(Some(2))) < at(Id::More) && at(Id::More) < at(Id::Add));
+        assert!(at(Id::Add) < at(Id::Edge(Edge::Left)));
+        assert!(at(Id::Edge(Edge::Left)) < at(Id::Undo));
+        assert_eq!(at(Id::Undo) + 1, at(Id::Gestures));
+        let actions = stops
+            .iter()
+            .position(|s| matches!(s, Id::Action(_)))
+            .unwrap();
+        assert!(at(Id::Gestures) < actions);
+        // A set of choices is one stop. Arrow keys move through the row.
+        assert_eq!(stops.iter().filter(|s| matches!(s, Id::App(_))).count(), 1);
+        view.focus = Id::App(Some(2));
+        let next = view.next_choice(false, false);
+        assert!(matches!(next, Id::App(Some(i)) if i != 2));
+
+        // Neither control exists while the general settings are open.
+        view.general = true;
+        let stops = tab_stops(&mut view);
+        assert!(!stops.contains(&Id::Undo) && !stops.contains(&Id::Gestures));
+        assert!(!stops.iter().any(|s| matches!(s, Id::Action(_))));
+    }
+
+    #[test]
+    fn the_row_fits_every_number_of_programs() {
+        for count in [0, 1, 4, 12] {
+            for app in std::iter::once(None).chain((0..count).map(Some)) {
+                let mut view = view_with(programs(count));
+                view.select(app);
+                let row = view.row();
+                let mut places: Vec<_> = row.shown.iter().map(|&(_, r)| r).collect();
+                places.extend(row.more.map(|(r, _)| r));
+                places.push(row.add);
+                let at = format!("{count} programs, {app:?}");
+                for r in &places {
+                    assert!(r.x >= 142.0 && r.x + r.w <= 622.0, "{at}: {r:?}");
+                    assert_eq!((r.y, r.h), (11.0, 30.0), "{at}");
+                }
+                for pair in places.windows(2) {
+                    assert!(
+                        pair[0].x + pair[0].w + 4.0 <= pair[1].x + 0.01,
+                        "{at}: {pair:?}"
+                    );
+                }
+                assert!(row.shown[0].0.is_none());
+                assert_eq!(places[0].w, 40.0, "{at}");
+                assert!(row.shown.iter().any(|&(shown, _)| shown == app), "{at}");
+                let shown = row.shown.iter().filter(|(a, _)| a.is_some()).count();
+                let left_out = view.left_out();
+                assert_eq!(shown + left_out.len(), count, "{at}");
+                assert_eq!(row.more.map_or(0, |(_, left)| left), left_out.len(), "{at}");
+                assert_eq!(row.more.is_some(), !left_out.is_empty(), "{at}");
+                for (shown, r) in row.shown.iter().filter(|(shown, _)| shown.is_some()) {
+                    assert!((*shown == app) == (r.w > 30.0), "{at}: {shown:?} {r:?}");
+                    assert!(r.w <= 180.0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_programs_that_leave_the_row_are_the_last_ones() {
+        let mut view = view_with(programs(12));
+        view.select(Some(1));
+        let left_out = view.left_out();
+        assert!(!left_out.is_empty() && !left_out.contains(&1) && !left_out.contains(&0));
+        assert_eq!(left_out.last(), Some(&11));
+        // Choosing one that is left out brings it into the row.
+        view.select(Some(11));
+        assert!(!view.left_out().contains(&11));
+        assert!(view.place(Id::App(Some(11))).is_some());
+        assert_eq!(view.place(Id::App(Some(1))).unwrap().w, 30.0);
+    }
+
+    #[test]
+    fn a_program_is_named_by_its_product_or_its_file() {
+        let name = |program: &str, product: Option<&str>| {
+            app_name(&App::new(program.into(), product.map(String::from)))
+        };
+        assert_eq!(
+            name("ps.exe", Some("Adobe Photoshop 2026")),
+            "Adobe Photoshop"
+        );
+        assert_eq!(name("Game.EXE", None), "Game");
+        assert_eq!(name("tool", None), "tool");
+        assert_eq!(name("a.exe", Some("")), "a");
+        assert_eq!(name("a.exe", Some("2026")), "2026");
+    }
+
+    #[test]
+    fn a_long_name_gets_a_button_of_at_most_180() {
+        let mut config = programs(2);
+        config.apps[0].product =
+            Some("A very long product name that cannot fit in the row at all".into());
+        let mut view = view_with(config);
+        view.select(Some(0));
+        let place = view.place(Id::App(Some(0))).unwrap();
+        assert_eq!(place.w, 180.0);
+        // Its name shows in full when it is pointed at.
+        view.hover = Some(Id::App(Some(0)));
+        assert!(view.tooltip().is_some());
+        // A name that fits needs no box while the program is selected.
+        view.select(Some(1));
+        view.hover = Some(Id::App(Some(1)));
+        assert!(view.tooltip().is_none());
+        view.hover = Some(Id::App(Some(0)));
+        assert!(view.tooltip().is_some());
+    }
+
+    #[test]
+    fn a_change_in_a_program_leaves_the_normal_setup_alone() {
+        let mut view = view_with(programs(2));
+        view.selected = Edge::Bottom;
+        let normal = view.config.clone();
+        view.select(Some(1));
+        view.set(change(Action::Zoom));
+        view.set(width(20.0));
+        assert_eq!(view.config.bottom, normal.bottom);
+        assert_eq!(view.edge().action, Action::Zoom);
+        assert_eq!(view.edge().width_mm, 20.0);
+        assert_eq!(view.edge().sensitivity, normal.bottom.sensitivity);
+        assert_eq!(view.config.apps[0], normal.apps[0]);
+        assert_eq!(view.config.apps[1].bottom.action, Some(Action::Zoom));
+        assert_eq!(view.config.apps[1].left, EdgeChange::default());
+
+        // Another edge is not changed, and a later change of the normal width reaches it.
+        view.selected = Edge::Left;
+        assert_eq!(view.edge(), normal.left);
+        view.selected = Edge::Bottom;
+        view.config.bottom.sensitivity = 2.0;
+        assert_eq!(view.edge().sensitivity, 2.0);
+
+        view.undo();
+        assert_eq!(view.edge(), view.config.bottom);
+        assert_eq!(view.config.apps[1].bottom, EdgeChange::default());
+        // Undo changes only the selected edge of the selected program.
+        view.set(change(Action::Zoom));
+        view.selected = Edge::Right;
+        view.set(change(Action::Track));
+        view.selected = Edge::Bottom;
+        view.undo();
+        assert_eq!(view.config.apps[1].right.action, Some(Action::Track));
+        assert_eq!(view.config.apps[1].bottom, EdgeChange::default());
+
+        // Without a program, a change is the normal setup.
+        view.select(None);
+        view.set(change(Action::Scroll));
+        assert_eq!(view.config.bottom.action, Action::Scroll);
+        view.undo();
+        assert_eq!(view.config.bottom.action, Action::Scroll);
+    }
+
+    #[test]
+    fn a_drag_that_ends_where_it_began_changes_nothing() {
+        let mut view = view_with(programs(2));
+        view.select(Some(1));
+        let before = view.config.clone();
+        let start = view.knob(8.0).0;
+        view.begin_drag(start);
+        assert!(view.is_dragging());
+        view.drag_to(view.knob(20.0).0);
+        assert_eq!(view.edge().width_mm, 20.0);
+        assert_eq!(view.config.left.width_mm, 8.0);
+        assert_eq!(view.config.apps[1].left.width_mm, Some(20.0));
+        view.drag_to(start);
+        assert_eq!(view.end_drag(), Some(false));
+        assert!(!view.is_dragging());
+        assert_eq!(view.config, before);
+
+        // A drag that moved is saved, and a drag that is over is over.
+        view.begin_drag(start);
+        view.drag_to(view.knob(20.0).0);
+        assert_eq!(view.end_drag(), Some(true));
+        assert_eq!(view.config.apps[1].left.width_mm, Some(20.0));
+        assert_eq!(view.end_drag(), None);
+
+        // The same for the normal setup.
+        view.select(None);
+        let before = view.config.clone();
+        view.begin_drag(start);
+        view.drag_to(view.knob(12.0).0);
+        assert_eq!(view.config.left.width_mm, 12.0);
+        view.drag_to(start);
+        assert_eq!(view.end_drag(), Some(false));
+        assert_eq!(view.config, before);
+    }
+
+    #[test]
+    fn a_drag_stays_with_the_program_and_edge_where_it_began() {
+        let mut view = view_with(programs(2));
+        view.select(Some(1));
+        view.begin_drag(view.knob(8.0).0);
+        view.select(Some(0));
+        view.selected = Edge::Right;
+        view.drag_to(view.knob(25.0).0);
+        assert_eq!(view.end_drag(), Some(true));
+        assert_eq!(view.config.apps[1].left.width_mm, Some(25.0));
+        assert_eq!(
+            view.config.apps[0],
+            App::new("program0.exe".into(), Some("Program number 0".into()))
+        );
+        assert_eq!(view.config.right.width_mm, 8.0);
+    }
+
+    #[test]
+    fn selecting_a_program_ends_a_recording_and_closes_the_general_settings() {
+        let mut view = view_with(programs(2));
+        view.general = true;
+        view.capturing = Some(Id::Forward);
+        view.select(Some(1));
+        assert_eq!(
+            (view.app, view.general, view.capturing),
+            (Some(1), false, None)
+        );
+        view.general = true;
+        view.select(None);
+        assert!(!view.general);
+        // A program that does not exist is not selected.
+        view.select(Some(5));
+        assert_eq!(view.app, None);
+    }
+
+    #[test]
+    fn a_reload_finds_the_selected_program_again() {
+        let mut view = view_with(programs(3));
+        view.select(Some(2));
+        view.capturing = Some(Id::Back);
+        let mut config = view.config.clone();
+        config.apps.remove(0);
+        config.left.width_mm = 9.0;
+        view.replace(config);
+        assert_eq!(view.app, Some(1));
+        assert_eq!(view.config.apps[1].program, "program2.exe");
+        assert_eq!(view.capturing, Some(Id::Back));
+        assert_eq!(view.edge().width_mm, 9.0);
+
+        // The same file name with another product is another program.
+        let mut config = view.config.clone();
+        config.apps[1].product = Some("Another product".into());
+        view.replace(config);
+        assert_eq!(view.app, None);
+        assert_eq!(view.capturing, None);
+
+        // The file name is not enough, and neither is a missing program.
+        view.select(Some(0));
+        let mut config = view.config.clone();
+        config.apps.clear();
+        view.replace(config);
+        assert_eq!(view.app, None);
+        assert_eq!(view.row().shown.len(), 1);
+        assert!(
+            view.controls()
+                .iter()
+                .all(|(id, _)| !matches!(id, Id::App(Some(_))))
+        );
+    }
+
+    #[test]
+    fn programs_are_added_and_removed() {
+        let mut view = view_with(programs(2));
+        view.add_app(App::new("new.exe".into(), None));
+        assert_eq!((view.app, view.config.apps.len()), (Some(2), 3));
+        assert!(view.place(Id::App(Some(2))).is_some());
+        let gone = view.remove_app().unwrap();
+        assert_eq!(gone.program, "new.exe");
+        assert_eq!((view.app, view.config.apps.len()), (None, 2));
+        assert!(view.remove_app().is_none());
+        view.select(Some(0));
+        view.remove_app();
+        assert_eq!(view.config.apps[0].program, "program1.exe");
+    }
+
+    #[test]
+    fn icons_load_once_for_each_program() {
+        let mut view = view_with(programs(2));
+        let mut asked = Vec::new();
+        let mut load = |view: &mut View| {
+            view.load_icons(|app| {
+                asked.push(app.program.clone());
+                Some(Canvas::new(64, 64))
+            })
+        };
+        load(&mut view);
+        load(&mut view);
+        view.add_app(App::new("new.exe".into(), None));
+        load(&mut view);
+        // A reload keeps the icons of the programs that stay.
+        let config = view.config.clone();
+        view.replace(config);
+        load(&mut view);
+        assert_eq!(asked, ["program0.exe", "program1.exe", "new.exe"]);
+    }
+
     /// Writes pictures to `target/preview` for a person to look at.
     #[test]
     #[ignore = "writes files"]
     fn preview() {
-        crate::canvas::add_fonts(&FONT_FILES);
+        fonts();
         std::fs::create_dir_all("target/preview").unwrap();
         let press = |view: &mut View, x, y| {
             view.touch((117.0, 72.0), &[Contact { id: 0, x, y }]);
@@ -937,6 +1875,73 @@ mod tests {
         wide.config.bottom.width_mm = 23.0;
         wide.config.top.action = Action::Track;
         while wide.step(0.016, true) {}
+
+        // Programs, with the icons of programs that Windows has.
+        let windows = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+        let program = |file: &str, product: &str| {
+            let mut app = App::new(
+                file.rsplit('/').next().unwrap().into(),
+                Some(product.into()),
+            );
+            app.gestures = true;
+            (app, windows.join(file))
+        };
+        let programs = [
+            program("explorer.exe", "File Explorer"),
+            program("notepad.exe", "Notepad"),
+            program("System32/mmc.exe", "Microsoft Management Console"),
+            program("System32/cmd.exe", "Command Prompt"),
+            program("System32/charmap.exe", "Character Map 10.0"),
+            program("System32/taskmgr.exe", "Task Manager"),
+            program("System32/control.exe", "Control Panel"),
+            program("System32/dxdiag.exe", "DirectX Diagnostic Tool"),
+            program("System32/eudcedit.exe", "Private Character Editor"),
+            program("System32/odbcad32.exe", "ODBC Data Sources"),
+            program("System32/magnify.exe", "Magnifier"),
+            program("System32/osk.exe", "On-Screen Keyboard"),
+        ];
+        let with_programs = |count: usize, dark: bool| {
+            let mut config = Config::default();
+            config.apps = programs[..count]
+                .iter()
+                .map(|(app, _)| app.clone())
+                .collect();
+            let mut view = View::new(config, (117.0, 72.0), !dark);
+            view.load_icons(|app| {
+                let path = programs.iter().find(|(a, _)| a.program == app.program);
+                super::super::programs::extract(&path.unwrap().1)
+            });
+            view
+        };
+        let mut app = with_programs(4, true);
+        app.select(Some(1));
+        app.selected = Edge::Bottom;
+        app.set(change(Action::Zoom));
+        app.hover = Some(Id::App(Some(2)));
+        while app.step(0.016, true) {}
+        let mut same = with_programs(4, false);
+        same.select(Some(0));
+        same.selected = Edge::Right;
+        while same.step(0.016, true) {}
+        let mut gestures_off = with_programs(4, true);
+        gestures_off.select(Some(3));
+        gestures_off.config.apps[3].gestures = false;
+        gestures_off.config.apps[3].left = change(Action::Track);
+        gestures_off.problem = Some("The settings were not saved: Access is denied.".into());
+        while gestures_off.step(0.016, true) {}
+        let mut many = with_programs(12, true);
+        many.select(Some(7));
+        many.selected = Edge::Top;
+        many.set(change(Action::Scroll));
+        many.set(width(20.0));
+        while many.step(0.016, true) {}
+        let mut many_light = with_programs(12, false);
+        many_light.select(Some(0));
+        many_light.config.apps[0].product = Some("A very long product name that cannot fit".into());
+        many_light.refresh();
+        many_light.show_focus = true;
+        many_light.focus = Id::App(Some(0));
+        while many_light.step(0.016, true) {}
         for (name, mut view, scale) in [
             ("window-widths", widths, 1.0),
             ("window-off", off, 1.0),
@@ -946,6 +1951,11 @@ mod tests {
             ("window-strip", strip, 1.0),
             ("window-general", bright, 1.0),
             ("window-keys", keys, 1.0),
+            ("window-app", app, 1.0),
+            ("window-app-same", same, 1.0),
+            ("window-app-off", gestures_off, 1.0),
+            ("window-many", many, 1.0),
+            ("window-many-light", many_light, 1.5),
         ] {
             let begin = std::time::Instant::now();
             view.draw(scale);

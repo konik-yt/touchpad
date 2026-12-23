@@ -113,7 +113,6 @@ pub struct EdgeChange {
 
 impl EdgeChange {
     /// These changes, and the ones of `other` where this has none.
-    #[allow(dead_code)] // The settings window uses this from the commit for its row.
     fn or(self, other: Self) -> Self {
         Self {
             action: self.action.or(other.action),
@@ -192,7 +191,6 @@ impl App {
         }
     }
 
-    #[allow(dead_code)] // The settings window uses this from the commit for its row.
     pub fn edge_mut(&mut self, edge: Edge) -> &mut EdgeChange {
         match edge {
             Edge::Left => &mut self.left,
@@ -370,7 +368,7 @@ impl Config {
         }
     }
 
-    pub fn edge_mut(&mut self, edge: Edge) -> &mut EdgeSettings {
+    fn edge_mut(&mut self, edge: Edge) -> &mut EdgeSettings {
         match edge {
             Edge::Left => &mut self.left,
             Edge::Right => &mut self.right,
@@ -403,7 +401,6 @@ impl Config {
     }
 
     /// Changes only the settings that `change` has.
-    #[allow(dead_code)] // The settings window uses this from the commit for its row.
     pub fn set_edge(&mut self, app: Option<usize>, edge: Edge, change: EdgeChange) {
         match app {
             None => *self.edge_mut(edge) = self.edge(edge).with(&change),
@@ -414,6 +411,18 @@ impl Config {
                 }
             }
         }
+    }
+
+    /// Whether an entry is for exactly this program. An entry without a product
+    /// is not for a program that has one, because it only stands in for it.
+    pub fn has_entry(&self, program: &str, product: Option<&str>) -> bool {
+        self.apps.iter().any(|app| {
+            app.program.eq_ignore_ascii_case(program)
+                && match product {
+                    Some(product) => app.names_product(product),
+                    None => app.product.is_none(),
+                }
+        })
     }
 
     /// The program that the settings in `apps` are for. File names ignore case.
@@ -819,6 +828,20 @@ mod tests {
             plain.find_app("other.exe", || unreachable!("no entry has that name")),
             None
         );
+    }
+
+    #[test]
+    fn an_entry_without_a_product_is_not_for_one_program_in_particular() {
+        let config = parse(
+            "[[apps]]\nprogram = \"chrome.exe\"\n[[apps]]\nprogram = \"a.exe\"\nproduct = \"Helium 2\"",
+        );
+        // Chrome and Helium both run as chrome.exe, and each can have its own entry.
+        assert!(!config.has_entry("chrome.exe", Some("Google Chrome")));
+        assert!(config.has_entry("Chrome.exe", None));
+        assert!(config.has_entry("A.exe", Some("Helium 3")));
+        assert!(!config.has_entry("a.exe", Some("Chrome")));
+        assert!(!config.has_entry("a.exe", None));
+        assert!(!config.has_entry("other.exe", None));
     }
 
     #[test]

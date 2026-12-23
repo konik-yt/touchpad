@@ -157,7 +157,7 @@ fn registered_program(app: &App) -> Option<PathBuf> {
 }
 
 /// Reads the icon of a program file.
-fn extract(path: &Path) -> Option<Canvas> {
+pub(super) fn extract(path: &Path) -> Option<Canvas> {
     let mut file = [0u16; 260];
     let name: Vec<u16> = path.as_os_str().encode_wide().collect();
     if name.len() >= file.len() {

@@ -3,31 +3,31 @@
 
 mod icons;
 mod pad;
-#[allow(dead_code)] // The row of programs uses it from the next commit.
 mod programs;
 mod view;
 
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::time::Instant;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
-    ScreenToClient,
+    ClientToScreen, DeleteObject, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+    MonitorFromWindow, ScreenToClient,
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::HRAWINPUT;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{BOOL, HSTRING, PCWSTR, Result, w};
+use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, Result, w};
 
-use crate::config::{Action, App, Config, ConfigFile};
-use crate::foreground;
+use crate::canvas::Canvas;
+use crate::config::{Action, App, Config, ConfigFile, EdgeChange};
 use crate::shortcut::Shortcut;
 use crate::touchpad::{self, Input, Touchpad};
-use crate::{canvas, theme, tray};
-use view::{FONT_FILES, HEIGHT, Id, MARGIN, View, WIDTH};
+use crate::{canvas, foreground, theme, tray};
+use view::{FONT_FILES, HEIGHT, Id, MARGIN, View, WIDTH, display_name, small_icon};
 
 /// Starts this window instead of the app.
 pub const ARGUMENT: &str = "settings";
@@ -47,8 +47,6 @@ struct State {
     scale: f32,
     /// When the last frame was drawn, or `None` while nothing moves.
     last_frame: Option<Instant>,
-    /// The width before a slider drag began, or `None` when not dragging.
-    dragging_from: Option<f64>,
 }
 
 thread_local!(static STATE: RefCell<Option<State>> = const { RefCell::new(None) });
@@ -75,13 +73,14 @@ pub fn run() -> Result<()> {
     let pads = touchpad::connected();
     let size = pads.first().map(|pad| (pad.width(), pad.height()));
     let light = theme::apps_are_light();
+    let mut view = View::new(config, size.unwrap_or((117.0, 72.0)), light);
+    view.load_icons(programs::icon);
     STATE.set(Some(State {
-        view: View::new(config, size.unwrap_or((117.0, 72.0)), light),
+        view,
         file,
         pads,
         scale: 1.0,
         last_frame: None,
-        dragging_from: None,
     }));
 
     let window = create_window(light)?;
@@ -201,24 +200,7 @@ extern "system" fn on_message(
         let (x, y) = (lparam.0 as i16, (lparam.0 >> 16) as i16);
         (f32::from(x), f32::from(y))
     };
-    let redraw = |changed: Option<bool>| {
-        if changed == Some(true) {
-            let start = with_state(|s| {
-                s.view.changed();
-                // Setting a running timer again would put off its next frame.
-                let start = s.view.is_resizing() && s.last_frame.is_none();
-                if start {
-                    s.last_frame = Some(Instant::now());
-                }
-                start
-            });
-            render(window);
-            if start == Some(true) {
-                unsafe { SetTimer(Some(window), FRAME_TIMER, FRAME_MS, None) };
-            }
-        }
-        LRESULT(0)
-    };
+    let redraw = |changed: Option<bool>| update(window, changed);
     match message {
         // The empty parts of the window move it, like a title bar.
         WM_NCHITTEST => {
@@ -261,10 +243,12 @@ extern "system" fn on_message(
                 unsafe { SetCapture(window) };
             }
             redraw(Some(true));
-            if hit == Some(Id::Apps) {
-                choose_apps(window);
-            } else if hit == Some(Id::Close) {
-                let _ = unsafe { DestroyWindow(window) };
+            match hit {
+                Some(menu @ (Id::More | Id::Add)) => open_menu(window, menu),
+                Some(Id::Close) => {
+                    let _ = unsafe { DestroyWindow(window) };
+                }
+                _ => {}
             }
             LRESULT(0)
         }
@@ -282,8 +266,8 @@ extern "system" fn on_message(
             let key = VIRTUAL_KEY(wparam.0 as u16);
             match with_state(|s| s.on_key(key)) {
                 Some(Key::Used) => redraw(Some(true)),
-                Some(Key::OpenApps) => {
-                    choose_apps(window);
+                Some(Key::OpenMenu(menu)) => {
+                    open_menu(window, menu);
                     LRESULT(0)
                 }
                 Some(Key::Close) => {
@@ -328,6 +312,27 @@ extern "system" fn on_message(
     }
 }
 
+/// Draws the window again after a change, and starts the animation if the pad
+/// has to move to new widths.
+fn update(window: HWND, changed: Option<bool>) -> LRESULT {
+    if changed == Some(true) {
+        let start = with_state(|s| {
+            s.view.changed();
+            // Setting a running timer again would put off its next frame.
+            let start = s.view.is_resizing() && s.last_frame.is_none();
+            if start {
+                s.last_frame = Some(Instant::now());
+            }
+            start
+        });
+        render(window);
+        if start == Some(true) {
+            unsafe { SetTimer(Some(window), FRAME_TIMER, FRAME_MS, None) };
+        }
+    }
+    LRESULT(0)
+}
+
 /// Draws the window. Windows keeps the picture, so this runs only on changes.
 fn render(window: HWND) {
     if let Some(canvas) = with_state(|s| s.view.draw(s.scale))
@@ -353,7 +358,8 @@ fn is_held(key: VIRTUAL_KEY) -> bool {
 enum Key {
     Used,
     Unused,
-    OpenApps,
+    /// Opens the menu of this button.
+    OpenMenu(Id),
     Close,
 }
 
@@ -416,13 +422,9 @@ impl State {
     /// Returns whether the window has to be drawn again.
     fn on_move(&mut self, point: (f32, f32)) -> bool {
         let (x, y) = self.place(point);
-        if self.dragging_from.is_some() {
-            let width = self.view.width_at(x);
-            let edge = self.view.edge_mut();
-            let changed = edge.width_mm != width;
-            edge.width_mm = width;
+        if self.view.is_dragging() {
             self.view.hover = Some(Id::Width);
-            return changed;
+            return self.view.drag_to(x);
         }
         let hover = self.view.hit(x, y);
         let changed = hover != self.view.hover;
@@ -437,8 +439,7 @@ impl State {
         let id = self.view.hit(x, y)?;
         self.view.focus = id;
         if id == Id::Width {
-            self.dragging_from = Some(self.view.edge().width_mm);
-            self.view.edge_mut().width_mm = self.view.width_at(x);
+            self.view.begin_drag(x);
         } else {
             self.activate(id);
         }
@@ -446,11 +447,11 @@ impl State {
     }
 
     fn end_drag(&mut self) -> bool {
-        let Some(from) = self.dragging_from.take() else {
+        let Some(moved) = self.view.end_drag() else {
             return false;
         };
         self.view.hover = None;
-        if self.view.edge().width_mm != from {
+        if moved {
             self.save();
         }
         true
@@ -465,7 +466,7 @@ impl State {
             return Key::Unused;
         }
         // Keys could select another edge, and the drag would change that one.
-        if self.dragging_from.is_some() {
+        if self.view.is_dragging() {
             return Key::Used;
         }
         let focus = self.view.focus;
@@ -480,7 +481,10 @@ impl State {
             {
                 let next = self.view.next_width(matches!(key, VK_UP | VK_RIGHT));
                 if next != self.view.edge().width_mm {
-                    self.view.edge_mut().width_mm = next;
+                    self.view.set(EdgeChange {
+                        width_mm: Some(next),
+                        ..Default::default()
+                    });
                     self.save();
                 }
             }
@@ -493,7 +497,9 @@ impl State {
                     self.activate(next);
                 }
             }
-            VK_SPACE | VK_RETURN if focus == Id::Apps => return Key::OpenApps,
+            VK_SPACE | VK_RETURN if matches!(focus, Id::More | Id::Add) => {
+                return Key::OpenMenu(focus);
+            }
             VK_SPACE | VK_RETURN if focus == Id::Close => return Key::Close,
             VK_SPACE | VK_RETURN => self.activate(focus),
             _ => return Key::Unused,
@@ -519,46 +525,74 @@ impl State {
             return;
         };
         self.view.capturing = None;
-        let edge = self.view.edge_mut();
+        let mut change = EdgeChange::default();
         if field == Id::Forward {
-            edge.forward = Some(shortcut);
+            change.forward = Some(shortcut);
         } else {
-            edge.back = Some(shortcut);
+            change.back = Some(shortcut);
         }
+        self.view.set(change);
         self.save();
     }
 
     /// Does what a click on the control does.
     fn activate(&mut self, id: Id) {
-        let config = &mut self.view.config;
+        let view = &mut self.view;
         match id {
+            Id::App(app) => {
+                view.select(app);
+                return;
+            }
             Id::Edge(edge) => {
-                self.view.selected = edge;
-                self.view.general = false;
+                view.selected = edge;
+                view.general = false;
                 return;
             }
             Id::General => {
-                self.view.general ^= true;
+                view.general ^= true;
                 return;
             }
             Id::Forward | Id::Back => {
-                self.view.capturing = Some(id);
+                view.capturing = Some(id);
                 return;
             }
-            Id::Apps | Id::Close | Id::Width => return,
-            Id::Screen(screen) => config.brightness_screen = screen,
-            Id::LevelBar => config.level_bar ^= true,
-            Id::Startup => config.start_with_windows ^= true,
-            Id::Direction(reversed) => self.view.edge_mut().reversed = reversed,
-            Id::Action(action) => {
-                let edge = self.view.edge_mut();
-                edge.action = action;
-                if action == Action::Shortcuts {
-                    // The app refuses this action without both shortcuts.
-                    let tab = |modifiers| Shortcut::new(modifiers, VK_TAB);
-                    edge.forward = edge.forward.take().or(tab(&[VK_CONTROL]));
-                    edge.back = edge.back.take().or(tab(&[VK_CONTROL, VK_SHIFT]));
+            Id::More | Id::Add | Id::Close | Id::Width => return,
+            Id::Undo => {
+                view.undo();
+                // The button is gone now.
+                view.focus = Id::Gestures;
+            }
+            Id::Gestures => {
+                let app = view.app.and_then(|i| view.config.apps.get_mut(i));
+                if let Some(app) = app {
+                    app.gestures ^= true;
                 }
+            }
+            Id::Screen(screen) => view.config.brightness_screen = screen,
+            Id::LevelBar => view.config.level_bar ^= true,
+            Id::Startup => view.config.start_with_windows ^= true,
+            Id::Direction(reversed) => view.set(EdgeChange {
+                reversed: Some(reversed),
+                ..Default::default()
+            }),
+            Id::Action(action) => {
+                let now = view.edge();
+                let mut change = EdgeChange {
+                    action: Some(action),
+                    ..Default::default()
+                };
+                if action == Action::Shortcuts {
+                    // The app refuses this action without both shortcuts. The
+                    // ones of the normal setup are used if there are any.
+                    let tab = |modifiers| Shortcut::new(modifiers, VK_TAB);
+                    if now.forward.is_none() {
+                        change.forward = tab(&[VK_CONTROL]);
+                    }
+                    if now.back.is_none() {
+                        change.back = tab(&[VK_CONTROL, VK_SHIFT]);
+                    }
+                }
+                view.set(change);
             }
         }
         self.save();
@@ -576,9 +610,14 @@ impl State {
 
     /// Returns whether the window has to be drawn again.
     fn reload(&mut self) -> bool {
+        // The drag would change the wrong settings. The file is read after it.
+        if self.view.is_dragging() {
+            return false;
+        }
         match self.file.read_if_changed() {
             Some(Ok(config)) => {
-                self.view.config = config;
+                self.view.replace(config);
+                self.view.load_icons(programs::icon);
                 self.view.problem = None;
             }
             Some(Err(_)) => {
@@ -590,78 +629,184 @@ impl State {
     }
 }
 
-/// Opens a menu with the programs where gestures are off and the ones that are
-/// open now. Choosing a program switches it.
-fn choose_apps(window: HWND) {
-    let found = with_state(|s| {
-        let off = s.view.config.apps.iter().filter(|app| !app.gestures);
-        let apps: Vec<_> = off.map(|app| app.program.clone()).collect();
-        Some((apps, s.view.place(Id::Apps)?, s.scale))
-    });
-    let Some((apps, place, scale)) = found.flatten() else {
+/// What a line of a menu does.
+enum Choice {
+    /// Selects a program that left the row.
+    Select(usize),
+    /// Adds a program that is open, with the file of its icon.
+    Add(Box<App>, PathBuf),
+    /// Removes the selected program.
+    Remove,
+}
+
+/// A line of a menu.
+enum Line {
+    Separator,
+    Item {
+        text: String,
+        icon: Option<Canvas>,
+        enabled: bool,
+    },
+}
+
+impl Line {
+    fn item(text: String, icon: Option<Canvas>) -> Self {
+        Line::Item {
+            text,
+            icon,
+            enabled: true,
+        }
+    }
+}
+
+/// Opens the menu of the `More` or `Add` button under it, and does what the
+/// chosen line says.
+fn open_menu(window: HWND, button: Id) {
+    let found = with_state(|s| Some((s.view.place(button)?, s.scale)));
+    let Some((place, scale)) = found.flatten() else {
         return;
     };
-    let mut open: Vec<_> = foreground::open_programs()
-        .iter()
-        .map(|p| p.name())
-        .collect();
-    open.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
-    open.retain(|name| {
-        !name.eq_ignore_ascii_case("touchpad.exe")
-            && !apps.iter().any(|app| app.eq_ignore_ascii_case(name))
-    });
-    let mut corner = POINT {
+    // Windows draws the icons of a menu in the size of their bitmaps.
+    let size = (16.0 * scale).round() as i32;
+    let lines = if button == Id::More {
+        more_lines(size)
+    } else {
+        add_lines(size)
+    };
+    let corner = POINT {
         x: ((place.x + MARGIN) * scale) as i32,
         y: ((place.y + place.h + MARGIN) * scale) as i32,
     };
     // The state is not borrowed here, because the menu runs its own message
     // loop that can call the window again.
-    let choice = unsafe {
-        let Ok(menu) = CreatePopupMenu() else {
-            return;
-        };
-        for (i, app) in apps.iter().chain(&open).enumerate() {
-            if i == apps.len() && i > 0 {
-                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-            }
-            let checked = if i < apps.len() {
-                MF_CHECKED
-            } else {
-                MF_UNCHECKED
-            };
-            // A single & would underline the next letter.
-            let text = HSTRING::from(app.replace('&', "&&"));
-            let _ = AppendMenuW(menu, MF_STRING | checked, i + 1, &text);
+    let Some(line) = show_menu(window, corner, &lines) else {
+        return;
+    };
+    match lines.into_iter().nth(line).and_then(|(_, choice)| choice) {
+        Some(Choice::Select(i)) => {
+            with_state(|s| s.view.select(Some(i)));
         }
+        Some(Choice::Add(app, path)) => {
+            programs::keep_icon(&app, &path);
+            with_state(|s| {
+                s.view.add_app(*app);
+                s.view.load_icons(programs::icon);
+                s.save();
+            });
+        }
+        Some(Choice::Remove) => {
+            let gone = with_state(|s| {
+                let gone = s.view.remove_app();
+                if gone.is_some() {
+                    s.save();
+                }
+                gone
+            });
+            if let Some(app) = gone.flatten() {
+                programs::forget_icon(&app);
+            }
+        }
+        None => return,
+    }
+    update(window, Some(true));
+}
+
+type Lines = Vec<(Line, Option<Choice>)>;
+
+/// The programs that left the row.
+fn more_lines(size: i32) -> Lines {
+    let lines = with_state(|s| {
+        let found = s.view.left_out().into_iter();
+        let found = found.filter_map(|i| Some((i, s.view.menu_entry(i, size)?)));
+        let lines =
+            found.map(|(i, (name, icon))| (Line::item(name, Some(icon)), Some(Choice::Select(i))));
+        lines.collect()
+    });
+    lines.unwrap_or_default()
+}
+
+/// The programs that are open and have no entry, and a line to remove the
+/// selected program.
+fn add_lines(size: i32) -> Lines {
+    let state = with_state(|s| (s.view.config.clone(), s.view.selected_name()));
+    let Some((config, selected)) = state else {
+        return Vec::new();
+    };
+    let mut lines = Lines::new();
+    for program in foreground::open_programs() {
+        let (file, product) = (program.name(), program.product());
+        if file.eq_ignore_ascii_case("touchpad.exe") || config.has_entry(&file, product.as_deref())
+        {
+            continue;
+        }
+        let name = display_name(&file, product.as_deref());
+        let icon = small_icon(programs::extract(&program.path).as_ref(), &name, size);
+        let choice = Choice::Add(Box::new(App::new(file, product)), program.path);
+        lines.push((Line::item(name, Some(icon)), Some(choice)));
+    }
+    if lines.is_empty() {
+        let none = Line::Item {
+            text: "No other programs are open".to_string(),
+            icon: None,
+            enabled: false,
+        };
+        lines.push((none, None));
+    }
+    if let Some(name) = selected {
+        lines.push((Line::Separator, None));
+        lines.push((
+            Line::item(format!("Remove {name}"), None),
+            Some(Choice::Remove),
+        ));
+    }
+    lines
+}
+
+/// Shows the lines and returns the index of the chosen one.
+fn show_menu(window: HWND, mut corner: POINT, lines: &Lines) -> Option<usize> {
+    let menu = unsafe { CreatePopupMenu() }.ok()?;
+    let mut bitmaps = Vec::new();
+    for (i, (line, _)) in lines.iter().enumerate() {
+        let mut info = MENUITEMINFOW {
+            cbSize: size_of::<MENUITEMINFOW>() as u32,
+            ..Default::default()
+        };
+        // The text must stay alive until the line is inserted.
+        let mut text: Vec<u16>;
+        match line {
+            Line::Separator => {
+                info.fMask = MIIM_FTYPE;
+                info.fType = MFT_SEPARATOR;
+            }
+            Line::Item {
+                text: label,
+                icon,
+                enabled,
+            } => {
+                // A single & would underline the next letter.
+                text = label.replace('&', "&&").encode_utf16().chain([0]).collect();
+                info.fMask = MIIM_ID | MIIM_STRING | MIIM_STATE;
+                info.wID = i as u32 + 1;
+                info.dwTypeData = PWSTR(text.as_mut_ptr());
+                info.fState = if *enabled { MFS_ENABLED } else { MFS_DISABLED };
+                if let Some(bitmap) = icon.as_ref().and_then(|icon| icon.bitmap().ok()) {
+                    info.fMask |= MIIM_BITMAP;
+                    info.hbmpItem = bitmap;
+                    bitmaps.push(bitmap);
+                }
+            }
+        }
+        let _ = unsafe { InsertMenuItemW(menu, i as u32, true, &info) };
+    }
+    let choice = unsafe {
         let _ = ClientToScreen(window, &mut corner);
         let flags = TPM_RETURNCMD | TPM_NONOTIFY;
         let choice = TrackPopupMenu(menu, flags, corner.x, corner.y, None, window, None);
         let _ = DestroyMenu(menu);
+        for bitmap in bitmaps {
+            let _ = DeleteObject(bitmap.into());
+        }
         choice.0 as usize
     };
-    let Some(index) = choice.checked_sub(1) else {
-        return;
-    };
-    let (name, off) = match apps.get(index) {
-        Some(name) => (name.clone(), false),
-        None => (open.swap_remove(index - apps.len()), true),
-    };
-    with_state(|s| {
-        let all = &mut s.view.config.apps;
-        if !off {
-            for app in all
-                .iter_mut()
-                .filter(|a| a.program.eq_ignore_ascii_case(&name))
-            {
-                app.gestures = true;
-            }
-        } else {
-            let mut app = App::new(name, None);
-            app.gestures = false;
-            all.push(app);
-        }
-        s.save();
-        s.view.changed();
-    });
-    render(window);
+    choice.checked_sub(1)
 }
