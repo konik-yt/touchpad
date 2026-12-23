@@ -307,6 +307,7 @@ impl Pad {
                 Edge::Left => [(0.0, 0.0), (deep, 0.0), (deep, h), (0.0, h)],
                 Edge::Right => [(w - deep, 0.0), (w, 0.0), (w, h), (w - deep, h)],
                 Edge::Bottom => [(0.0, h - deep), (w, h - deep), (w, h), (0.0, h)],
+                Edge::Top => [(0.0, 0.0), (w, 0.0), (w, deep), (0.0, deep)],
             }
             .map(|(x, y)| self.project(x, y, 0.0));
             (0..4).all(|i| {
@@ -324,6 +325,7 @@ impl Pad {
                 Edge::Left => (-mm, h / 2.0),
                 Edge::Right => (w + mm, h / 2.0),
                 Edge::Bottom => (w / 2.0, h + mm),
+                Edge::Top => (w / 2.0, -mm),
             };
             self.project(x, y, 0.0)
         };

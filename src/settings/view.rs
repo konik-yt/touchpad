@@ -599,7 +599,7 @@ fn way_icon(way: &str) -> Icon {
 fn directions(edge: Edge, reversed: bool) -> (&'static str, &'static str) {
     let (more, less) = match edge {
         Edge::Left | Edge::Right => ("Up", "Down"),
-        Edge::Bottom => ("Right", "Left"),
+        Edge::Bottom | Edge::Top => ("Right", "Left"),
     };
     if reversed { (less, more) } else { (more, less) }
 }
@@ -611,7 +611,7 @@ fn result(edge: Edge, action: Action) -> &'static str {
         Action::Brightness => "Brighter",
         Action::VideoSeek => "Forward",
         Action::Track => "Next track",
-        Action::Scroll if edge == Edge::Bottom => "Scroll right",
+        Action::Scroll if edge.is_level() => "Scroll right",
         Action::Scroll => "Scroll up",
         Action::Zoom => "Zoom in",
         Action::Shortcuts | Action::Off => "",
@@ -626,7 +626,7 @@ fn hint(edge: Edge, settings: &EdgeSettings) -> String {
         Action::Brightness => "for brighter",
         Action::VideoSeek => "to go forward",
         Action::Track => "for next track",
-        Action::Scroll if edge == Edge::Bottom => "to scroll right",
+        Action::Scroll if edge.is_level() => "to scroll right",
         Action::Scroll => "to scroll up",
         Action::Zoom => "to zoom in",
         Action::Shortcuts => return "Presses your keys".to_string(),

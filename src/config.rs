@@ -22,6 +22,7 @@ pub struct Config {
     pub left: EdgeSettings,
     pub right: EdgeSettings,
     pub bottom: EdgeSettings,
+    pub top: EdgeSettings,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -151,6 +152,7 @@ impl Default for Config {
             left: EdgeSettings::new(Action::Volume),
             right: EdgeSettings::new(Action::Brightness),
             bottom: EdgeSettings::new(Action::VideoSeek),
+            top: EdgeSettings::new(Action::Off),
         }
     }
 }
@@ -161,6 +163,7 @@ impl Config {
         config.left.check("left")?;
         config.right.check("right")?;
         config.bottom.check("bottom")?;
+        config.top.check("top")?;
         Ok(config)
     }
 
@@ -169,6 +172,7 @@ impl Config {
             Edge::Left => &self.left,
             Edge::Right => &self.right,
             Edge::Bottom => &self.bottom,
+            Edge::Top => &self.top,
         }
     }
 
@@ -177,6 +181,7 @@ impl Config {
             Edge::Left => &mut self.left,
             Edge::Right => &mut self.right,
             Edge::Bottom => &mut self.bottom,
+            Edge::Top => &mut self.top,
         }
     }
 
@@ -196,6 +201,7 @@ impl Config {
             ("left", &self.left),
             ("right", &self.right),
             ("bottom", &self.bottom),
+            ("top", &self.top),
         ] {
             let item = root.entry(name).or_insert(Item::Table(Table::new()));
             edge.write(item.as_table_like_mut().ok_or("an edge is not a table")?);
@@ -313,6 +319,7 @@ mod tests {
             "[left]\naction = \"volume\"\nwidth_mm = nan",
             "[left]\naction = \"volume\"\nwidth_mm = 2.0",
             "[left]\naction = \"shortcuts\"\nforward = \"Ctrl+Tab\"",
+            "[top]\naction = \"volume\"\nwidth_mm = 31.0",
         ] {
             assert!(Config::parse(text).is_err(), "{text}");
         }
@@ -338,7 +345,8 @@ mod tests {
                     start_with_windows: false,
                     left: edge.clone(),
                     right: edge.clone(),
-                    bottom: edge,
+                    bottom: edge.clone(),
+                    top: edge,
                 };
                 for text in [DEFAULT_FILE, "", "left = { action = \"zoom\" }"] {
                     assert_eq!(
@@ -348,6 +356,15 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_file_from_0_1_0_keeps_the_top_edge_off() {
+        let old = "[left]\naction = \"scroll\"\n[right]\naction = \"zoom\"\n[bottom]\naction = \"track\"\n";
+        let config = Config::parse(old).unwrap();
+        assert_eq!(config.top, EdgeSettings::new(Action::Off));
+        let saved = config.write(old).unwrap();
+        assert_eq!(Config::parse(&saved), Ok(config));
     }
 
     #[test]

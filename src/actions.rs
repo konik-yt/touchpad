@@ -129,7 +129,7 @@ impl Actions {
             }
             Action::Track => Kind::Track { steps, done: false },
             Action::Scroll => Kind::Scroll {
-                horizontal: edge == Edge::Bottom,
+                horizontal: edge.is_level(),
                 steps: Steps::new(STEP_MM / f64::from(keys::NOTCH)),
             },
             Action::Zoom => Kind::Zoom { steps },

@@ -46,9 +46,10 @@ impl Pad {
     }
 
     fn edge_length(&self, edge: Edge) -> f64 {
-        match edge {
-            Edge::Left | Edge::Right => self.touchpad.height(),
-            Edge::Bottom => self.touchpad.width(),
+        if edge.is_level() {
+            self.touchpad.width()
+        } else {
+            self.touchpad.height()
         }
     }
 }
@@ -136,7 +137,9 @@ pub fn run() -> Result<()> {
         println!("Settings: {}", file.path().display());
     }
     app.reload_settings();
-    println!("Slide one finger along the left, right or bottom edge. Quit from the tray icon.");
+    println!(
+        "Slide one finger along the left, right, top or bottom edge. Quit from the tray icon."
+    );
 
     let mut message = MSG::default();
     while unsafe { GetMessageW(&mut message, None, 0, 0) }.0 > 0 {
@@ -280,6 +283,7 @@ fn strips(config: &Config) -> Strips {
         left: width(&config.left),
         right: width(&config.right),
         bottom: width(&config.bottom),
+        top: width(&config.top),
     }
 }
 

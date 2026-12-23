@@ -46,3 +46,9 @@ action = "video-seek"
 sensitivity = 1.0
 width_mm = 8.0
 reversed = false
+
+[top]
+action = "off"
+sensitivity = 1.0
+width_mm = 8.0
+reversed = false
