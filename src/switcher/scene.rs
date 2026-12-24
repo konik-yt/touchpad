@@ -224,19 +224,22 @@ impl Scene {
     }
 
     /// Moves the finger by a number of cards. Positive goes to the next window.
-    pub fn drag(&mut self, cards: f32) {
+    /// Returns whether another card is chosen now.
+    pub fn drag(&mut self, cards: f32) -> bool {
         // A card that is alone stays, because there is no other window to go to.
         if self.leaving.is_some() || self.slots.len() == 1 {
-            return;
+            return false;
         }
         self.finger += f64::from(cards);
         let away = self.finger - self.target as f64;
-        if away.abs() > HOLD {
-            self.target += ((away.abs() - HOLD).ceil() * away.signum()) as i64;
+        if away.abs() <= HOLD {
+            return false;
         }
+        self.target += ((away.abs() - HOLD).ceil() * away.signum()) as i64;
         if !self.animate {
             self.jump();
         }
+        true
     }
 
     /// The picture of a window is ready and fades in.
@@ -891,8 +894,7 @@ mod tests {
     fn a_card_that_is_alone_stays() {
         let mut alone = scene(1);
         run(&mut alone, 0.5);
-        alone.drag(3.0);
-        assert!(!alone.is_moving());
+        assert!(!alone.drag(3.0) && !alone.is_moving());
         assert_eq!(alone.frame().cards.len(), 1);
     }
 
@@ -905,9 +907,7 @@ mod tests {
             run(&mut scene, 0.6);
             let mut moves = 0;
             for tremble in [0.09, -0.18, 0.18, -0.18, 0.18, -0.09] {
-                let before = scene.target;
-                scene.drag(tremble);
-                moves += usize::from(scene.target != before);
+                moves += usize::from(scene.drag(tremble));
                 run(&mut scene, 0.6);
                 assert_eq!(scene.position, scene.target as f64);
             }
