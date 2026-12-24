@@ -318,7 +318,7 @@ impl App {
                 let length = self.pads[pad].edge_length(edge);
                 self.actions.begin(edge, length, &self.here);
             }
-            Event::Moved(mm) => {
+            Event::Moved { mm, .. } => {
                 self.hold_cursor();
                 self.actions.add(mm, received);
             }
