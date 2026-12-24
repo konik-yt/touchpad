@@ -318,9 +318,9 @@ impl App {
                 let length = self.pads[pad].edge_length(edge);
                 self.actions.begin(edge, length, &self.here);
             }
-            Event::Moved { mm, .. } => {
+            Event::Moved { mm, from_edge } => {
                 self.hold_cursor();
-                self.actions.add(mm, received);
+                self.actions.add(mm, from_edge, received);
             }
             Event::Ended | Event::Cancelled => {
                 self.sliding = false;

@@ -50,7 +50,12 @@ const TICKS: f64 = 10_000_000.0;
 enum Command {
     /// Holds the movement in millimetres that covers the whole video.
     Begin(f64),
-    Move(f64),
+    Move {
+        mm: f64,
+        /// Scales the movement through a video, but not the arrow keys, because
+        /// one press per step is already fine control.
+        video_speed: f64,
+    },
     /// Goes to the next track if true, or the previous one.
     Skip(bool),
 }
@@ -76,8 +81,8 @@ impl Media {
         let _ = self.commands.send(Command::Begin(full_mm));
     }
 
-    pub fn add(&self, mm: f64) {
-        let _ = self.commands.send(Command::Move(mm));
+    pub fn add(&self, mm: f64, video_speed: f64) {
+        let _ = self.commands.send(Command::Move { mm, video_speed });
     }
 
     pub fn skip(&self, forward: bool) {
@@ -122,7 +127,7 @@ fn run(commands: &Receiver<Command>, show: impl Fn(f64, f64), no_track: impl Fn(
                 }
                 target = choose(&mut manager, full_mm, &show);
             }
-            Ok(Command::Move(mm)) => match &mut target {
+            Ok(Command::Move { mm, video_speed }) => match &mut target {
                 // The slide takes over from here once the video has loaded.
                 Target::Loading { full_mm, checked } => {
                     if checked.elapsed() >= RETRY_INTERVAL {
@@ -131,7 +136,7 @@ fn run(commands: &Receiver<Command>, show: impl Fn(f64, f64), no_track: impl Fn(
                 }
                 Target::Video(video) => {
                     let timeline = &mut video.timeline;
-                    video.waiting |= timeline.advance(mm / video.full_mm);
+                    video.waiting |= timeline.advance(mm * video_speed / video.full_mm);
                     show(timeline.position, timeline.length);
                 }
                 Target::Keys(steps) => {
@@ -368,7 +373,7 @@ mod tests {
             let from = read(&session).unwrap().position;
             media.begin(100.0);
             for _ in 0..50 {
-                media.add(mm);
+                media.add(mm, 1.0);
                 thread::sleep(Duration::from_millis(8));
             }
             thread::sleep(Duration::from_millis(300));
