@@ -220,10 +220,11 @@ extern "system" fn on_message(
             default()
         }
         WM_TIMER => {
-            if with_state(State::on_frame) != Some(true) {
+            let moving = with_state(State::on_frame) == Some(true);
+            if !moving {
                 let _ = unsafe { KillTimer(Some(window), FRAME_TIMER) };
             }
-            render(window);
+            render_frame(window, moving);
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
@@ -280,9 +281,14 @@ extern "system" fn on_message(
         // Windows beeps for every Alt combination except Alt+Space.
         WM_SYSCHAR if wparam.0 != usize::from(VK_SPACE.0) => LRESULT(0),
         WM_ACTIVATE => {
-            // The file may have been edited in the meantime.
-            redraw(with_state(State::reload));
-            default()
+            if (wparam.0 & 0xFFFF) == 0 {
+                with_state(|s| s.view.trim());
+                default()
+            } else {
+                // The file may have been edited in the meantime.
+                redraw(with_state(State::reload));
+                default()
+            }
         }
         WM_KILLFOCUS => redraw(with_state(|s| s.view.capturing.take().is_some())),
         WM_SETTINGCHANGE => {
@@ -335,7 +341,18 @@ fn update(window: HWND, changed: Option<bool>) -> LRESULT {
 
 /// Draws the window. Windows keeps the picture, so this runs only on changes.
 fn render(window: HWND) {
-    if let Some(canvas) = with_state(|s| s.view.draw(s.scale))
+    render_frame(window, false);
+}
+
+fn render_frame(window: HWND, animating: bool) {
+    let canvas = with_state(|s| {
+        if animating || s.last_frame.is_some() {
+            s.view.draw_animating(s.scale)
+        } else {
+            s.view.draw(s.scale)
+        }
+    });
+    if let Some(canvas) = canvas
         && let Err(e) = canvas.show_on(window, None)
     {
         eprintln!("The window could not be drawn: {e}");
