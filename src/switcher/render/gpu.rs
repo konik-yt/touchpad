@@ -12,11 +12,14 @@ use windows::Win32::Foundation::{E_FAIL, HMODULE};
 use windows::Win32::Graphics::Direct3D::Fxc::D3DCOMPILE_OPTIMIZATION_LEVEL3;
 use windows::Win32::Graphics::Direct3D::*;
 use windows::Win32::Graphics::Direct3D11::*;
-use windows::Win32::Graphics::Dxgi::IDXGIDevice3;
+use windows::Win32::Graphics::Dxgi::{
+    DXGI_CREATE_FACTORY_FLAGS, DXGI_GPU_PREFERENCE_MINIMUM_POWER, IDXGIAdapter1, IDXGIDevice3,
+    IDXGIFactory6,
+};
 use windows::Win32::System::LibraryLoader::{
     GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
-use windows::core::{Error, HRESULT, Interface, Owned, PCSTR, PCWSTR, Result, s, w};
+use windows::core::{Error, GUID, HRESULT, Interface, Owned, PCSTR, PCWSTR, Result, s, w};
 
 const SOURCE: &str = include_str!("../deck.hlsl");
 
@@ -31,6 +34,12 @@ type CreateDevice = unsafe extern "system" fn(
     device: *mut Option<ID3D11Device>,
     level: *mut D3D_FEATURE_LEVEL,
     context: *mut Option<ID3D11DeviceContext>,
+) -> HRESULT;
+
+type CreateFactory = unsafe extern "system" fn(
+    flags: DXGI_CREATE_FACTORY_FLAGS,
+    id: *const GUID,
+    factory: *mut *mut c_void,
 ) -> HRESULT;
 
 type Compile = unsafe extern "system" fn(
@@ -54,13 +63,23 @@ pub struct Gpu {
 }
 
 impl Gpu {
-    /// Without a graphics card, Windows draws on the CPU.
+    /// Takes the graphics card that needs the least power. The deck is easy to
+    /// draw, and the driver of a second, faster card can hold programs in the
+    /// background to 30 frames per second. Without a graphics card, Windows draws
+    /// on the CPU.
     pub fn new() -> Result<Self> {
-        Self::with_driver(D3D_DRIVER_TYPE_HARDWARE)
+        saving_adapter()
+            .and_then(|adapter| Self::create(Some(&adapter), D3D_DRIVER_TYPE_UNKNOWN))
+            .or_else(|_| Self::with_driver(D3D_DRIVER_TYPE_HARDWARE))
             .or_else(|_| Self::with_driver(D3D_DRIVER_TYPE_WARP))
     }
 
     pub fn with_driver(driver: D3D_DRIVER_TYPE) -> Result<Self> {
+        Self::create(None, driver)
+    }
+
+    /// An adapter needs the unknown driver type.
+    fn create(adapter: Option<&IDXGIAdapter1>, driver: D3D_DRIVER_TYPE) -> Result<Self> {
         let levels = [D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1];
         let (mut device, mut context) = (None, None);
         unsafe {
@@ -68,7 +87,7 @@ impl Gpu {
             let create: CreateDevice =
                 std::mem::transmute(function(library, s!("D3D11CreateDevice"))?);
             create(
-                null_mut(),
+                adapter.map_or(null_mut(), Interface::as_raw),
                 driver,
                 HMODULE::default(),
                 D3D11_CREATE_DEVICE_BGRA_SUPPORT,
@@ -96,6 +115,24 @@ impl Gpu {
                 device.Trim();
             }
         }
+    }
+}
+
+/// The graphics card for programs that should save power. On a laptop with two,
+/// that is the one in the processor.
+fn saving_adapter() -> Result<IDXGIAdapter1> {
+    unsafe {
+        let library = load(w!("dxgi.dll"))?;
+        let create: CreateFactory =
+            std::mem::transmute(function(library, s!("CreateDXGIFactory2"))?);
+        let mut factory = None::<IDXGIFactory6>;
+        create(
+            DXGI_CREATE_FACTORY_FLAGS(0),
+            &IDXGIFactory6::IID,
+            (&raw mut factory).cast(),
+        )
+        .ok()?;
+        made(factory)?.EnumAdapterByGpuPreference(0, DXGI_GPU_PREFERENCE_MINIMUM_POWER)
     }
 }
 
