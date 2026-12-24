@@ -11,6 +11,7 @@ import sys
 import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from http.client import HTTPException
 from pathlib import Path
 
 import matplotlib
@@ -29,6 +30,8 @@ WINDOW_S = 0.5
 STEP_DB = 3
 # Noise away from the pulse may grow with the pulse. More than this means rattling.
 RATTLE_DB = STEP_DB + 6
+TRIALS = 20
+PASS_SCORE = 15
 
 
 def new_run(name):
@@ -97,13 +100,11 @@ def fetch(url, path):
 
 def sensor_buffers(url):
     """The names of the phyphox buffers for time, x, y and z."""
-    inputs = {i["source"]: i["outputs"] for i in fetch(url, "config")["inputs"]}
-    # Acceleration without g is filtered by the phone, so it comes second.
-    found = inputs.get("accelerometer") or inputs.get("linear_acceleration")
-    if not found:
+    inputs = {i["source"]: i.get("outputs") for i in fetch(url, "config")["inputs"]}
+    # Acceleration without g is filtered by the phone.
+    if "accelerometer" not in inputs:
         sys.exit("Open the experiment 'Acceleration (with g)' in phyphox.")
-    if isinstance(found, list):
-        found = {axis: name for output in found for axis, name in output.items()}
+    found = {axis: name for output in inputs["accelerometer"] for axis, name in output.items()}
     return [found[axis] for axis in "txyz"]
 
 
@@ -112,7 +113,8 @@ def record(url, work, csv):
     Unix time, x, y and z."""
     t, *axes = names = sensor_buffers(url)
     fetch(url, "control?cmd=clear")
-    fetch(url, "control?cmd=start")
+    if not fetch(url, "control?cmd=start")["result"]:
+        sys.exit("phyphox did not start.")
     parts, last, offset, missed = [], None, math.inf, 0
     with ThreadPoolExecutor(1) as pool:
         job = pool.submit(work)
@@ -126,7 +128,7 @@ def record(url, work, csv):
             try:
                 buffers = fetch(url, f"get?{query}")["buffer"]
                 missed = 0
-            except OSError:
+            except (OSError, HTTPException):
                 missed += 1
                 if missed > 5:
                     raise
@@ -144,14 +146,13 @@ def record(url, work, csv):
                 offset = min(offset, time.time() - last)
                 parts.append(new)
             time.sleep(0.2)
-    fetch(url, "control?cmd=stop")
-    result = job.result()
     if not parts:
         sys.exit("The phone sent no samples.")
     samples = np.concatenate(parts)
     samples[:, 0] += offset
     np.savetxt(csv, samples, "%.6f", ",", header="unix_s,x_m_s2,y_m_s2,z_m_s2", comments="")
-    return result, samples
+    fetch(url, "control?cmd=stop")
+    return job.result(), samples
 
 
 def sampling_rate(samples):
@@ -177,16 +178,14 @@ def movement(samples, start, end, freq):
     rate = sampling_rate(samples)
     t = samples[:, 0]
     part = samples[(t >= start) & (t < end)]
-    n = int((end - start) * rate)
-    if len(part) < 0.9 * n:
+    n = len(part)
+    if n < 0.9 * (end - start) * rate:
         return math.nan
-    grid = np.linspace(start, end, n, endpoint=False)
     window = np.hanning(n)
     near = np.abs(np.fft.rfftfreq(n, 1 / rate) - freq) <= 4.5
     energy = 0
     for axis in part[:, 1:].T:
-        even = np.interp(grid, part[:, 0], axis)
-        energy += (np.abs(np.fft.rfft((even - even.mean()) * window))[near] ** 2).sum()
+        energy += (np.abs(np.fft.rfft((axis - axis.mean()) * window))[near] ** 2).sum()
     return math.sqrt(2 * energy / (n * (window**2).sum()))
 
 
@@ -244,7 +243,7 @@ def analyse(recordings, rate):
                 movement(samples, start + at, start + at + WINDOW_S, fold(freq, rate))
                 for samples, start in recordings
             )
-            rows.append([freq, quiet, *loud, min(loud) > 3 * quiet])
+            rows.append([freq, quiet, *loud, all(x > 3 * quiet for x in loud)])
     return np.array(rows, float)
 
 
@@ -301,16 +300,16 @@ def ladder(args):
         step = {"level_db": level, "movement": moved, "noise": noise_away_from(args.freq, read_wav(mic))}
         steps.append(step)
         print(f"{level} dBFS, movement {'not measured' if math.isnan(moved) else f'{moved:.4f} m/s²'}")
-        if before and 10 * math.log10(step["noise"] / before["noise"]) > RATTLE_DB:
+        if before and step["noise"] > before["noise"] * 10 ** (RATTLE_DB / 10) > 0:
             reason = "the microphone heard new noise"
             break
         # Below 3 times the first and quietest step, the phone mostly reads its own noise.
         clear = before and before["movement"] > 3 * steps[0]["movement"]
-        if clear and 20 * math.log10(moved / before["movement"]) < 1:
+        if clear and moved < before["movement"] * 10 ** (1 / 20):
             reason = "more input added no movement"
             break
         key = msvcrt.getwch().lower()
-        if key in "rq":
+        if key in "rq\x03":  # getwch returns Ctrl+C as a key.
             reason = "you heard rattling" if key == "r" else "you stopped it"
             break
         before = step
@@ -324,8 +323,6 @@ def chance(score, trials):
 
 
 def blind(args):
-    if args.trials < 20:
-        sys.exit("The test needs at least 20 trials.")
     finger = "lifted off" if args.control else "resting on"
     for check in ("Noise plays in your earbuds from another device", f"Your finger is {finger} the touchpad"):
         if input(f"{check}? (y) ") != "y":
@@ -334,7 +331,7 @@ def blind(args):
     wave = pulses(args.freq, args.ms, args.level, 3)
     write_wav(folder / "pulse.wav", wave)
     write_wav(folder / "silence.wav", wave * 0)
-    key = [secrets.choice("12") for _ in range(args.trials)]
+    key = [secrets.choice("12") for _ in range(TRIALS)]
     salt = secrets.token_hex(16)
     seal = hashlib.sha256((salt + "".join(key)).encode()).hexdigest()
     options = {name: value for name, value in vars(args).items() if name != "run"}
@@ -343,8 +340,8 @@ def blind(args):
     print(f"Seal of the answers: {seal}\nAnswer 1 or 2, or p to play the trial again.")
 
     answers, replays, logs = [], 0, []
-    while len(answers) < args.trials:
-        print(f"\nTrial {len(answers) + 1} of {args.trials}")
+    while len(answers) < TRIALS:
+        print(f"\nTrial {len(answers) + 1} of {TRIALS}")
         for interval in "12":
             print(f"  {interval}", flush=True)
             sound = "pulse" if interval == key[len(answers)] else "silence"
@@ -358,16 +355,16 @@ def blind(args):
 
     score = sum(a == k for a, k in zip(answers, key))
     run |= {
-        "finished": True, "score": score, "chance": chance(score, args.trials), "salt": salt,
+        "finished": True, "score": score, "chance": chance(score, TRIALS), "salt": salt,
         "key": "".join(key), "answers": "".join(answers), "replays": replays, "player": logs,
     }
     save_json(folder / "run.json", run)
-    print(f"\n{verdict(run)}\n{folder}")
+    print(f"\n{verdict(run)}\nAnswers: {run['key']}, salt: {salt}\n{folder}")
 
 
 def verdict(run):
-    text = f"{run['score']} of {run['trials']}. Guessing gets this or better {run['chance']:.2%} of the time. "
-    passed = run["score"] >= run["pass_score"]
+    text = f"{run['score']} of {TRIALS}. Guessing gets this or better {run['chance']:.2%} of the time. "
+    passed = run["score"] >= PASS_SCORE
     if run["control"]:
         return text + ("The control passed, so the pulse was not only felt." if passed else "The control failed, as it should.")
     return text + ("You felt it." if passed else "You could not feel this pulse with the sound masked.")
@@ -381,6 +378,8 @@ def scores(args):
     for i, run in enumerate(real):
         corrected = min(1, max(corrected, run["chance"] * (len(real) - i)))
         print(f"{run['freq']:g} Hz: {verdict(run)} Corrected for {len(real)} pulses: {corrected:.2%}.")
+        if run["score"] >= PASS_SCORE and corrected > 0.05:
+            print("  That is too likely by luck after testing several pulses, so it does not count.")
     for run in runs:
         if run["control"] and run["finished"]:
             print(f"{run['freq']:g} Hz, finger lifted: {verdict(run)}")
@@ -411,8 +410,6 @@ def main():
     command(
         blind, *pulse,
         ("--level", {"type": float, "required": True}),
-        ("--trials", {"type": int, "default": 20}),
-        ("--pass-score", {"type": int, "default": 15}),
         ("--control", {"action": "store_true"}),
     )
     command(scores, ("runs", {"nargs": "+", "type": Path}))

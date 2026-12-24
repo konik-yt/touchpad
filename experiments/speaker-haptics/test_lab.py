@@ -39,6 +39,18 @@ class Analysis(unittest.TestCase):
             self.assertLess(min(abs(moved - tone)), 2)
         self.assertTrue(all(min(abs(f - 120), abs(f - 310)) < 12 for f in moved))
 
+    def test_noise_never_counts_when_the_sweeps_start_between_samples(self):
+        for i in range(20):
+            silence, *sweeps = (shaken(99.7, seed=3 * i + j)[0] for j in range(3))
+            rows = lab.analyse([(silence, 0)] + [(sweep, 0.005) for sweep in sweeps], 99.7)
+            self.assertFalse(rows[:, 4].any())
+
+    def test_a_gap_in_one_sweep_is_not_movement(self):
+        gap, start = shaken(100, [220], seed=2)
+        gap = gap[abs(gap[:, 0] - 14) > 2]
+        rows = lab.analyse([shaken(100), shaken(100, [220], seed=1), (gap, start)], 100)
+        self.assertFalse(rows[:, 4].any())
+
     def test_an_iphone_sees_only_folded_tones(self):
         self.assertLess(min(abs(self.moved(100, [220]) - 220)), 2)
         self.assertEqual(len(self.moved(100, [])), 0)
@@ -110,7 +122,7 @@ class Blind(unittest.TestCase):
             truth = sounds[-2:].index("pulse.wav")
             return "12"[truth if trial <= right else 1 - truth]
 
-        options = dict(freq=150, ms=15, level=-12, mode="raw", trials=20, pass_score=15, control=False)
+        options = dict(freq=150, ms=15, level=-12, mode="raw", control=False)
         play = lambda wav, *_: sounds.append(wav.name) or {}
         with TemporaryDirectory() as folder, patch("builtins.input", answer), patch("builtins.print") as out:
             self.runs = Path(folder)

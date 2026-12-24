@@ -59,7 +59,7 @@ python lab.py scores RUN...                 every blind score, corrected for the
 
 ## Decisions made before any test
 
-- A pulse counts as felt at 15 or more correct answers of 20. Guessing gets there 2.1% of the time.
+- A pulse counts as felt at 15 or more correct answers of 20. Guessing gets there 2.1% of the time. With several pulses, the corrected chance must also stay under 5%.
 - In normal use the effect should be silent. A quiet tick may be acceptable, depending on how quiet it is.
 - If the pulse cannot be felt with the sound masked, the idea is dropped. A sound-only effect is not wanted.
 - Taps and steps in a slide would trigger it.
