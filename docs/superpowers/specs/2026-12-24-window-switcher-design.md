@@ -9,7 +9,7 @@ Sliding along an edge can press Ctrl+Tab, but it cannot switch windows. Alt+Tab 
 ## Goals
 
 - A slide moves through the open windows, and lifting the finger switches to the chosen one.
-- The windows appear in an animation made for this app, which follows the finger.
+- The windows appear in an animation made for this app, which the finger moves.
 - Cancelling never switches.
 - An update changes nothing until the user chooses the action.
 
@@ -30,7 +30,7 @@ Sliding along an edge can press Ctrl+Tab, but it cannot switch windows. Alt+Tab 
 
 1. The action is called `windows` in the file and Windows in the settings. Every edge can have it. Right and up go to the next window. `reversed` and `sensitivity` work as for the other actions.
 2. The order is that of Alt+Tab. The first card is the window in front, then the one used before it.
-3. 10 mm of movement is one card. The card nearest to the finger's position is chosen, so 5 mm chooses the next one. A quick short slide switches to the window used before.
+3. 10 mm of movement is one card. The deck stands still until the finger is 6 mm from the chosen card, and then it goes to the next one. Going back takes 2 mm, so a finger that trembles does not move the deck. A quick short slide switches to the window used before.
 4. The cards wrap. Sliding back from the first goes to the last.
 5. Lifting the finger brings the chosen window to the front at once, while the animation still ends. A minimized window opens again. Lifting on the first card changes nothing.
 6. A second finger, a pressed mouse button or a pause cancels, and the deck goes back. If no touch data arrives for 3 seconds, the deck closes the same way.
@@ -44,7 +44,7 @@ The deck uses the look of the settings window: a dark floor of dots in perspecti
 | Phase | What happens |
 | --- | --- |
 | Open, about 280 ms | The screen dims. The picture of the window in front shrinks from its real place into the middle card, while the others fan out from behind it, the nearest first. |
-| Browse | The deck follows the finger. The middle card faces the viewer. Cards at the sides turn, move back and get darker. When the finger slows down, a spring pulls the nearest card to the middle. Dots under the chosen card rise and turn green, and a change of card sends a ripple through the floor. |
+| Browse | The deck goes from card to card, and a spring takes the chosen one to the middle in about 180 ms. The middle card faces the viewer. Cards at the sides turn, move back and get darker. Dots under the chosen card rise and turn green, and a change of card sends a ripple through the floor. |
 | Switch, about 220 ms | The chosen card grows into the real place of its window, the others fall back, and the overlay fades when the card has arrived. |
 | Cancel, about 180 ms | The first card returns to its place and the rest fades. |
 
@@ -71,7 +71,7 @@ Pictures come from worker threads, nearest card first. They are kept in memory o
 
 **Switching.** Holding Alt and pressing Tab would use the switcher that Windows has, with its look, and a fault could leave Alt held down. We chose our own list.
 
-**Layout.** A flat row like Alt+Tab shows more windows at once. A deck follows the finger and needs no aiming, because the choice is always in the middle.
+**Layout.** A flat row like Alt+Tab shows more windows at once. A deck moves with the finger and needs no aiming, because the choice is always in the middle.
 
 ## Limits to meet
 

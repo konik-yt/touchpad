@@ -399,7 +399,7 @@ impl Overlay {
         }
     }
 
-    /// The deck that follows the finger. One that closes ignores the finger.
+    /// The deck that the finger moves. One that closes ignores the finger.
     fn open_deck(&mut self) -> Option<&mut Deck> {
         self.deck.as_mut().filter(|deck| !deck.closing)
     }
