@@ -1,6 +1,8 @@
 //! `touchpad switcher-demo` plays a slide without a finger, to look at the deck
-//! and to measure it. `touchpad switcher-demo switch` also switches to the second
-//! window at the end.
+//! and to measure it. These can follow in any order:
+//!
+//! - `switch` switches to the second window at the end instead of cancelling.
+//! - `3000,0` shows the deck on the screen that has this point.
 
 use std::thread;
 use std::time::Duration;
@@ -24,8 +26,12 @@ const SLIDE: [(f32, f32); 8] = [
     (3.0, 0.7),
 ];
 
-pub fn run(ending: Option<&str>) {
-    let switcher = Switcher::spawn();
+pub fn run(options: &[String]) {
+    let point = options.iter().find_map(|option| {
+        let (x, y) = option.split_once(',')?;
+        Some((x.parse().ok()?, y.parse().ok()?))
+    });
+    let switcher = Switcher::spawn_at(point);
     switcher.prepare();
     thread::sleep(Duration::from_millis(80));
     switcher.begin();
@@ -38,7 +44,7 @@ pub fn run(ending: Option<&str>) {
             thread::sleep(REPORT);
         }
     }
-    if ending == Some("switch") {
+    if options.iter().any(|option| option == "switch") {
         switcher.end();
     } else {
         switcher.cancel();

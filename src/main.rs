@@ -50,7 +50,7 @@ fn main() {
         return;
     }
     if std::env::args().nth(1).as_deref() == Some(switcher::ARGUMENT) {
-        switcher::run_demo(std::env::args().nth(2).as_deref());
+        switcher::run_demo(&std::env::args().skip(2).collect::<Vec<_>>());
         return;
     }
     if std::env::args().nth(1).as_deref() == Some(settings::ARGUMENT) {

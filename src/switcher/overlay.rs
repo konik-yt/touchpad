@@ -52,12 +52,17 @@ pub struct Switcher {
 impl Switcher {
     /// Starts the thread. It makes nothing for the GPU yet.
     pub fn spawn() -> Self {
+        Self::spawn_at(None)
+    }
+
+    /// Like `spawn`, but always on the screen that has this point.
+    pub(super) fn spawn_at(point: Option<(i32, i32)>) -> Self {
         let (commands, received) = mpsc::channel();
         let (ready, window) = mpsc::channel();
         thread::spawn(move || match create_window() {
             Ok(window) => {
                 let _ = ready.send(window.0 as isize);
-                Overlay::new(window, received).run();
+                Overlay::new(window, received, point).run();
             }
             Err(e) => eprintln!("The window switcher is not available: {e}"),
         });
@@ -151,12 +156,14 @@ struct Monitor {
 }
 
 impl Monitor {
-    /// The monitor with the window in front, or else with the cursor.
-    fn find(front: Option<&Window>) -> Result<Self> {
+    /// The monitor at the fixed point if there is one, or else with the window in
+    /// front, or else with the cursor.
+    fn find(fixed: Option<(i32, i32)>, front: Option<&Window>) -> Result<Self> {
         unsafe {
-            let monitor = match front {
-                Some(window) => MonitorFromRect(&window.frame, MONITOR_DEFAULTTOPRIMARY),
-                None => {
+            let monitor = match (fixed, front) {
+                (Some((x, y)), _) => MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTOPRIMARY),
+                (None, Some(window)) => MonitorFromRect(&window.frame, MONITOR_DEFAULTTOPRIMARY),
+                (None, None) => {
                     let mut cursor = POINT::default();
                     GetCursorPos(&mut cursor)?;
                     MonitorFromPoint(cursor, MONITOR_DEFAULTTOPRIMARY)
@@ -257,6 +264,8 @@ struct Report {
 struct Overlay {
     window: HWND,
     commands: Receiver<Command>,
+    /// A point on the only screen to use, for the demo.
+    fixed: Option<(i32, i32)>,
     renderer: Option<Renderer>,
     size: (u32, u32),
     early: Option<Early>,
@@ -264,10 +273,11 @@ struct Overlay {
 }
 
 impl Overlay {
-    fn new(window: HWND, commands: Receiver<Command>) -> Self {
+    fn new(window: HWND, commands: Receiver<Command>, fixed: Option<(i32, i32)>) -> Self {
         Self {
             window,
             commands,
+            fixed,
             renderer: None,
             size: (0, 0),
             early: None,
@@ -393,7 +403,7 @@ impl Overlay {
         }
         let windows = open::list();
         let front = open::in_front(&windows).map(|i| &windows[i]);
-        let result = Monitor::find(front).and_then(|monitor| {
+        let result = Monitor::find(self.fixed, front).and_then(|monitor| {
             self.early = front.map(|front| Early::take(front, monitor.size()));
             self.make_renderer(monitor)
         });
@@ -433,7 +443,7 @@ impl Overlay {
             windows[..=front].rotate_right(1);
         }
         let from_front = front.is_some();
-        let monitor = Monitor::find(from_front.then(|| &windows[0]))?;
+        let monitor = Monitor::find(self.fixed, from_front.then(|| &windows[0]))?;
         self.make_renderer(monitor)?;
         let Some(renderer) = &mut self.renderer else {
             return Ok(());
