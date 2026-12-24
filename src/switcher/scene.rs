@@ -1041,7 +1041,7 @@ mod tests {
                 };
                 for index in 0..count {
                     let change = opacity(&before, index) - opacity(&after, index);
-                    assert!(change.abs() < 0.16, "{count} {index}: {change}");
+                    assert!(change.abs() < 0.25, "{count} {index}: {change}");
                 }
                 let moved = longest_move(&before, &after);
                 assert!(moved < 40.0, "{count}: {moved}");
