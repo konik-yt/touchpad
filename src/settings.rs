@@ -20,14 +20,14 @@ use windows::Win32::UI::Input::HRAWINPUT;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, Result, w};
+use windows::core::{HSTRING, PCWSTR, PWSTR, Result, w};
 
 use crate::canvas::Canvas;
 use crate::config::{Action, App, Config, ConfigFile, EdgeChange, without_numbers};
 use crate::shortcut::Shortcut;
 use crate::touchpad::{self, Input, Touchpad};
-use crate::{canvas, foreground, theme, tray};
-use view::{FONT_FILES, HEIGHT, Id, MARGIN, View, WIDTH, display_name, small_icon};
+use crate::{fonts, foreground, theme, tray};
+use view::{HEIGHT, Id, MARGIN, View, WIDTH, display_name, small_icon};
 
 /// Starts this window instead of the app.
 pub const ARGUMENT: &str = "settings";
@@ -69,7 +69,7 @@ pub fn run() -> Result<()> {
     let Some(config) = load(&mut file)? else {
         return Ok(());
     };
-    canvas::add_fonts(&FONT_FILES);
+    fonts::add();
     let pads = touchpad::connected();
     let size = pads.first().map(|pad| (pad.width(), pad.height()));
     let light = theme::apps_are_light();
@@ -342,15 +342,6 @@ fn render(window: HWND) {
     }
 }
 
-/// Whether Windows is set to show animations.
-fn wants_animation() -> bool {
-    let mut on = BOOL::from(true);
-    let value = (&raw mut on).cast();
-    let flags = SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0);
-    let _ = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(value), flags) };
-    on.as_bool()
-}
-
 fn is_held(key: VIRTUAL_KEY) -> bool {
     unsafe { GetKeyState(key.0.into()) < 0 }
 }
@@ -398,7 +389,7 @@ impl State {
         let seconds = self.last_frame.map_or(0.016, |last| {
             now.duration_since(last).as_secs_f32().min(0.05)
         });
-        let moving = self.view.step(seconds, wants_animation());
+        let moving = self.view.step(seconds, theme::wants_animation());
         self.last_frame = moving.then_some(now);
         moving
     }

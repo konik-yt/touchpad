@@ -3,7 +3,7 @@
 
 use std::mem::discriminant;
 
-use windows::core::{PCWSTR, w};
+use windows::core::PCWSTR;
 
 use super::icons::{self, Icon};
 use super::pad::{CORNERS, EDGES, Pad, PadColors, Shown, Widths};
@@ -11,6 +11,7 @@ use crate::canvas::{Align, Canvas, Point, Rect, Style};
 use crate::config::{
     Action, App, Config, EdgeChange, EdgeSettings, Screen, TapAction, without_numbers,
 };
+use crate::fonts::{BOLD, FONT};
 use crate::gesture::{Contact, Corner, Edge, Spot};
 use crate::shortcut::Shortcut;
 
@@ -19,14 +20,6 @@ pub const HEIGHT: f32 = 600.0;
 /// Transparent space around the window for its shadow.
 pub const MARGIN: f32 = 24.0;
 const CORNER: f32 = 20.0;
-
-const FONT: PCWSTR = w!("Archivo Expanded SemiBold");
-const BOLD: PCWSTR = w!("Archivo Expanded ExtraBold");
-/// The files for `FONT` and `BOLD`.
-pub const FONT_FILES: [&[u8]; 2] = [
-    include_bytes!("../../assets/fonts/ArchivoExpanded-SemiBold.ttf"),
-    include_bytes!("../../assets/fonts/ArchivoExpanded-ExtraBold.ttf"),
-];
 
 /// How wide and high a label is. The line about taps makes an edge's higher.
 const LABEL: Point = (150.0, 44.0);
@@ -1654,7 +1647,6 @@ impl Painter {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Once;
 
     use super::*;
 
@@ -1671,13 +1663,8 @@ mod tests {
     const TOP_RIGHT: Spot = Spot::Corner(Corner::TopRight);
     const BOTTOM_LEFT: Spot = Spot::Corner(Corner::BottomLeft);
 
-    fn fonts() {
-        static ADDED: Once = Once::new();
-        ADDED.call_once(|| crate::canvas::add_fonts(&FONT_FILES));
-    }
-
     fn view() -> View {
-        fonts();
+        crate::fonts::add();
         View::new(Config::default(), PAD, true)
     }
 
@@ -1696,7 +1683,7 @@ mod tests {
     }
 
     fn view_with(config: Config) -> View {
-        fonts();
+        crate::fonts::add();
         View::new(config, PAD, true)
     }
 
@@ -2429,7 +2416,7 @@ mod tests {
     #[test]
     #[ignore = "writes files"]
     fn preview() {
-        fonts();
+        crate::fonts::add();
         std::fs::create_dir_all("target/preview").unwrap();
         let press = |view: &mut View, x, y| {
             view.touch((117.0, 72.0), &[Contact { id: 0, x, y }]);
