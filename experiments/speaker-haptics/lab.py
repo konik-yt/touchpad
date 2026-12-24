@@ -4,11 +4,11 @@ import argparse
 import hashlib
 import json
 import math
-import msvcrt
 import secrets
 import subprocess
 import sys
 import time
+import tkinter as tk
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPException
@@ -306,43 +306,89 @@ def noise_away_from(freq, wave):
     return energy[keep].sum()
 
 
-def ladder(args):
-    folder = new_run(f"ladder-{args.freq:g}hz")
-    steps, before = [], None
-    reason = "loudest level reached"
-    print("After each step press r if it rattles, q to stop, or another key to go on.")
-    for level in range(-40, LOUDEST_DB + 1, STEP_DB):
-        name = folder / f"{-level}db-below"
-        wave = pulses(args.freq, args.ms, level, 20)
-        write_wav(name.with_suffix(".wav"), wave)
-        mic = folder / f"{name.name}-mic.wav"
-        work = lambda: play(name.with_suffix(".wav"), name.with_suffix(".json"), args.mode, mic)
-        moved = math.nan
-        if args.url:
-            log, samples = record(args.url, work, name.with_suffix(".csv"))
-            if args.freq <= highest_hz(sampling_rate(samples)):
-                start = log["first_sample_unix"]
-                moved = movement(samples, start, start + len(wave) / RATE, args.freq)
-        else:
-            work()
-        step = {"level_db": level, "movement": moved, "noise": noise_away_from(args.freq, read_wav(mic))}
-        steps.append(step)
-        print(f"{level} dBFS, movement {'not measured' if math.isnan(moved) else f'{moved:.4f} m/s²'}")
-        if before and step["noise"] > before["noise"] * 10 ** (RATTLE_DB / 10) > 0:
-            reason = "the microphone heard new noise"
-            break
-        # Below 3 times the first and quietest step, the phone mostly reads its own noise.
-        clear = before and before["movement"] > 3 * steps[0]["movement"]
-        if clear and moved < before["movement"] * 10 ** (1 / 20):
-            reason = "more input added no movement"
-            break
-        key = msvcrt.getwch().lower()
-        if key in "rq\x03":  # getwch returns Ctrl+C as a key.
-            reason = "you heard rattling" if key == "r" else "you stopped it"
-            break
-        before = step
-    save_json(folder / "run.json", {"freq": args.freq, "ms": args.ms, "stopped": reason, "steps": steps})
-    print(f"Stopped at {level} dBFS: {reason}.\n{folder}")
+def level(args):
+    """A window to find the loudest level that does not rattle, one 3 dB step at a time."""
+    folder = new_run("level")
+    pool = ThreadPoolExecutor(1)
+    now = {200: -40, 315: -40}
+    # The highest level allowed. It drops when the user hears rattling.
+    top = dict.fromkeys(now, -7)
+    noise, steps = {}, []
+
+    window = tk.Tk()
+    window.title("Speaker level")
+    window.attributes("-topmost", True)
+    freq = tk.IntVar(value=200)
+    status = tk.StringVar(value="Rest a finger on the touchpad, then press Play.")
+
+    def show():
+        f = freq.get()
+        number["text"] = f"{now[f]} dBFS"
+        for name, button in buttons.items():
+            blocked = name == "Louder" and now[f] >= top[f] or name == "Quieter" and now[f] <= -40
+            button["state"] = "disabled" if blocked else "normal"
+
+    def step(change):
+        f = freq.get()
+        now[f] += change
+        show()
+        for widget in [*buttons.values(), *choices]:
+            widget["state"] = "disabled"
+        status.set("Playing...")
+        name = f"{len(steps) + 1:02}-{f}hz-{-now[f]}db-below"
+        wav, mic = folder / f"{name}.wav", folder / f"{name}-mic.wav"
+        write_wav(wav, pulses(f, 20, now[f], 5))
+        wait(pool.submit(play, wav, folder / f"{name}.json", "raw", mic), f, mic)
+
+    def wait(job, f, mic):
+        if not job.done():
+            window.after(50, wait, job, f, mic)
+            return
+        for widget in choices:
+            widget["state"] = "normal"
+        show()
+        if job.exception():
+            status.set(str(job.exception()))
+            return
+        heard = noise[f, now[f]] = noise_away_from(f, read_wav(mic))
+        new = heard > noise.get((f, now[f] - STEP_DB), math.inf) * 10 ** (RATTLE_DB / 10)
+        status.set("The microphone heard new noise. Is it rattling?" if new else "Played.")
+        steps.append({"freq": f, "level_db": now[f], "noise": heard, "new_noise": bool(new)})
+        save()
+
+    def rattles():
+        f = freq.get()
+        now[f] = max(now[f] - STEP_DB, -40)
+        top[f] = now[f]
+        status.set(f"Went back to {now[f]} dBFS, which is now the loudest for {f} Hz.")
+        show()
+        save()
+
+    def save():
+        save_json(folder / "run.json", {"chosen_db": now, "loudest_db": top, "steps": steps})
+
+    choices = [
+        tk.Radiobutton(window, text=f"{f} Hz", variable=freq, value=f, command=show, font=("Segoe UI", 12))
+        for f in now
+    ]
+    for choice in choices:
+        choice.pack(pady=2)
+    number = tk.Label(window, font=("Segoe UI", 28))
+    number.pack(padx=40, pady=8)
+    actions = {
+        "Louder": lambda: step(STEP_DB), "Play": lambda: step(0),
+        "Quieter": lambda: step(-STEP_DB), "It rattles": rattles,
+    }
+    buttons = {name: tk.Button(window, text=name, width=24, command=run, font=("Segoe UI", 12)) for name, run in actions.items()}
+    for button in buttons.values():
+        button.pack(padx=24, pady=3)
+    tk.Label(window, textvariable=status, wraplength=300, font=("Segoe UI", 10)).pack(padx=16, pady=12)
+    show()
+    window.mainloop()
+    save()
+    for f, db in now.items():
+        print(f"{f} Hz: {db} dBFS")
+    print(folder)
 
 
 def chance(score, trials):
@@ -435,7 +481,7 @@ def main():
     command(phone, url)
     command(compare, ("--level", {"type": float, "default": -40}))
     command(sweep, url, mode, ("--level", {"type": float, "default": -40}))
-    command(ladder, ("--url", {}), *pulse)
+    command(level)
     command(
         blind, *pulse,
         ("--level", {"type": float, "required": True}),

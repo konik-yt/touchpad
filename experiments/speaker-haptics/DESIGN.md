@@ -42,7 +42,7 @@ first_sample_unix, glitches (count of underruns), mic_first_sample_unix (or null
 python lab.py phone  --url http://PHONE     measure the phone's real sampling rate
 python lab.py compare                       the same quiet tones in raw and normal mode, five times each
 python lab.py sweep  --url http://PHONE     silence, then an 80 to 400 Hz sweep, twice, then the plot
-python lab.py ladder --freq F [--url http://PHONE]
+python lab.py level                         a window with buttons to find the level of each pulse
 python lab.py blind  --freq F --level DB [--control]
 python lab.py scores RUN...                 every blind score, corrected for the number of pulses
 ```
@@ -54,7 +54,7 @@ python lab.py scores RUN...                 every blind score, corrected for the
 - A frequency counts as moved only when its amplitude is more than 3 times the same band in silence, in both sweeps.
 - The sweep starts at -40 dBFS. `--level` changes it. No command plays above -6 dBFS.
 - A pulse is a sine at F under a raised cosine window, 10, 15 or 20 ms long. It starts and ends at zero.
-- The ladder goes up 3 dB at a time from -40 dBFS. It plays 20 pulses, 250 ms apart, per step. It stops when a key says it rattles, when the microphone finds new broadband noise, or when a step adds less than 1 dB of movement. If the phone cannot measure F it says that the movement check is off.
+- `level` opens a window with buttons. Each press of Louder adds 3 dB, from -40 to -7 dBFS, and plays 5 pulses. "It rattles" goes back one step and makes that the limit. The window also warns when the microphone hears new broadband noise. It does not check whether more input still adds movement, because the phone cannot measure it.
 - The blind test has two intervals in each trial, marked 1 and 2 on the screen. One holds the pulse, picked with `secrets`. The answers get no feedback. The key is hidden until the end: the script prints only a SHA-256 of a salt and the key at the start, and shows both when the last answer is in. It then gives the score and the one-sided binomial chance of that score or better by guessing.
 - `--control` is the same test with the finger lifted off the touchpad. If the control passes too, the pulse was heard and not felt.
 
@@ -65,5 +65,5 @@ python lab.py scores RUN...                 every blind score, corrected for the
 - If the pulse cannot be felt with the sound masked, the idea is dropped. A sound-only effect is not wanted.
 - Taps and steps in a slide would trigger it.
 - The known phone is an iPhone. Apps get about 100 samples per second, so it can measure up to about 50 Hz and none of the sweep directly.
-- The blind test uses two pulses, 200 Hz and 315 Hz, both 20 ms long. They were picked before any blind test. At -40 dBFS the laptop's microphone heard nothing clear below 200 Hz, and 315 Hz was the loudest in raw mode. Each plays at the last level before its ladder stopped. No others are added after a fail.
+- The blind test uses two pulses, 200 Hz and 315 Hz, both 20 ms long. They were picked before any blind test. At -40 dBFS the laptop's microphone heard nothing clear below 200 Hz, and 315 Hz was the loudest in raw mode. Each plays at the level chosen in the `level` window. No others are added after a fail.
 - `runs/` stays out of git, because it holds microphone recordings of a room.
