@@ -11,6 +11,7 @@ mod config;
 mod cursor;
 mod display;
 mod external;
+mod fonts;
 mod foreground;
 mod gesture;
 mod keys;
