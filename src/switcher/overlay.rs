@@ -197,17 +197,21 @@ impl Monitor {
         )
     }
 
+    fn has(&self, window: &Window) -> bool {
+        let (frame, area) = (window.frame, self.area);
+        let x = frame.left + (frame.right - frame.left) / 2;
+        let y = frame.top + (frame.bottom - frame.top) / 2;
+        (area.left..area.right).contains(&x) && (area.top..area.bottom).contains(&y)
+    }
+
     /// The shape and the place of a window. It has no place here if it is
     /// minimized or mostly on another monitor.
     fn card(&self, window: &Window) -> Card {
         let (frame, area) = (window.frame, self.area);
         let (w, h) = (frame.right - frame.left, frame.bottom - frame.top);
-        let middle = (frame.left + w / 2, frame.top + h / 2);
-        let here = (area.left..area.right).contains(&middle.0)
-            && (area.top..area.bottom).contains(&middle.1);
         let is_empty = w <= 0 || h <= 0;
         Card {
-            place: (here && !window.minimized && !is_empty).then(|| Place {
+            place: (self.has(window) && !window.minimized && !is_empty).then(|| Place {
                 x: (frame.left - area.left) as f32,
                 y: (frame.top - area.top) as f32,
                 w: w as f32,
@@ -395,14 +399,29 @@ impl Overlay {
         self.deck.as_mut().filter(|deck| !deck.closing)
     }
 
+    /// The open windows, and which one is in front. A demo on a fixed screen has
+    /// only the windows there, and leaves the other screens alone.
+    fn find_windows(&self) -> (Vec<Window>, Option<usize>) {
+        let mut windows = open::list();
+        if self.fixed.is_some()
+            && let Ok(monitor) = Monitor::find(self.fixed, None)
+        {
+            windows.retain(|window| monitor.has(window));
+            let front = windows.iter().position(|window| !window.minimized);
+            return (windows, front);
+        }
+        let front = open::in_front(&windows);
+        (windows, front)
+    }
+
     /// Makes the GPU parts and takes the picture of the window in front, which
     /// are the slow parts of `begin`.
     fn prepare(&mut self) {
         if self.deck.is_some() {
             return;
         }
-        let windows = open::list();
-        let front = open::in_front(&windows).map(|i| &windows[i]);
+        let (windows, front) = self.find_windows();
+        let front = front.map(|i| &windows[i]);
         let result = Monitor::find(self.fixed, front).and_then(|monitor| {
             self.early = front.map(|front| Early::take(front, monitor.size()));
             self.make_renderer(monitor)
@@ -431,12 +450,11 @@ impl Overlay {
 
     fn begin(&mut self) -> Result<()> {
         let begun = Instant::now();
-        let mut windows = open::list();
+        let (mut windows, front) = self.find_windows();
         if windows.is_empty() {
             self.close();
             return Ok(());
         }
-        let front = open::in_front(&windows);
         // The list is in order of use, but a window that stays on top of the
         // others can come before the one in front.
         if let Some(front) = front {
