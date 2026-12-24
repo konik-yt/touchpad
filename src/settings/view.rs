@@ -25,7 +25,7 @@ const CORNER: f32 = 20.0;
 const LABEL: Point = (150.0, 44.0);
 const TAP_LINE: f32 = 16.0;
 
-const SLIDER: Rect = rect(440.0, 456.0, 256.0, 30.0);
+const SLIDER: Rect = rect(440.0, 460.0, 256.0, 30.0);
 const KNOB: f32 = 18.0;
 
 /// The row of programs, between the title and the buttons.
@@ -50,7 +50,7 @@ const GESTURES: Rect = rect(440.0, 390.0, 256.0, 28.0);
 /// The settings that get faint when gestures are off in the selected program.
 const SETTINGS: Rect = rect(12.0, 424.0, 696.0, 168.0);
 /// The actions are in rows of this many.
-const COLUMNS: usize = 4;
+const COLUMNS: usize = 3;
 /// Every place that can be selected, clockwise from the left edge.
 const SPOTS: [Spot; 8] = [
     Spot::Edge(Edge::Left),
@@ -709,11 +709,7 @@ impl View {
                 all.push((Id::TapKeys, rect(440.0, 464.0, 256.0, 38.0)));
             }
         } else {
-            for (i, action) in Action::ALL
-                .into_iter()
-                .filter(|&a| a != Action::Windows)
-                .enumerate()
-            {
+            for (i, action) in Action::ALL.into_iter().enumerate() {
                 all.push((Id::Action(action), tile_place(i)));
             }
             let action = self.edge().action;
@@ -726,11 +722,20 @@ impl View {
                 if self.edge().reversed {
                     keys.reverse();
                 }
-                all.push((keys[0], rect(440.0, 509.0, 256.0, 27.0)));
-                all.push((keys[1], rect(440.0, 541.0, 256.0, 27.0)));
+                all.push((keys[0], rect(440.0, 512.0, 256.0, 30.0)));
+                all.push((keys[1], rect(440.0, 548.0, 256.0, 30.0)));
             } else if action != Action::Off {
-                all.push((Id::Direction(false), rect(440.0, 520.0, 125.0, 38.0)));
-                all.push((Id::Direction(true), rect(571.0, 520.0, 125.0, 38.0)));
+                // The chosen button shows the action phrase, which is wider than a direction word.
+                let (first, second) = if self.edge().reversed {
+                    (100.0, 150.0)
+                } else {
+                    (150.0, 100.0)
+                };
+                all.push((Id::Direction(false), rect(440.0, 534.0, first, 44.0)));
+                all.push((
+                    Id::Direction(true),
+                    rect(440.0 + first + 6.0, 534.0, second, 44.0),
+                ));
             }
         }
         all.push((Id::General, rect(636.0, 10.0, 36.0, 32.0)));
@@ -858,13 +863,20 @@ impl View {
             return self.focus;
         };
         if row && matches!(self.focus, Id::Action(_) | Id::Tap(_)) {
-            // There are two rows. The second one can be shorter.
-            let other = if now < COLUMNS {
+            let col = now % COLUMNS;
+            let next = if back {
+                if now >= COLUMNS {
+                    now - COLUMNS
+                } else {
+                    let last_row = (choices.len() - 1 - col) / COLUMNS;
+                    last_row * COLUMNS + col
+                }
+            } else if now + COLUMNS < choices.len() {
                 now + COLUMNS
             } else {
-                now - COLUMNS
+                col
             };
-            return choices.get(other).copied().unwrap_or(self.focus);
+            return choices[next];
         }
         let step = if back { choices.len() - 1 } else { 1 };
         choices[(now + step) % choices.len()]
@@ -958,7 +970,12 @@ impl View {
             let value = format!("{} mm", self.edge().width_mm);
             p.text(&value, BOLD, 13.0, Align::Right, place, colors.text);
         } else {
-            note(&mut p, "This edge works like", "the rest of the pad.");
+            note(
+                &mut p,
+                486.0,
+                "This edge works like",
+                "the rest of the pad.",
+            );
         }
         if !self.general && matches!(self.spot, Spot::Corner(_)) {
             let text = "Corners only have a tap";
@@ -1082,7 +1099,7 @@ impl View {
                 p.text(text, BOLD, 11.5, Align::Center, place, color);
             }
             Id::Tap(tile) => {
-                let color = p.button(place, 14.0, self.look(id), hover);
+                let color = p.button(place, 12.0, self.look(id), hover);
                 draw_tile(p, place, tile_icon(tile), tile_name(tile), color);
             }
             Id::TapKeys => {
@@ -1167,7 +1184,7 @@ impl View {
             Id::General => p.icon_button(icons::GENERAL, place, self.general, hover),
             Id::Close => p.icon_button(icons::CLOSE, place, false, hover),
             Id::Action(action) => {
-                let color = p.button(place, 14.0, self.look(id), hover);
+                let color = p.button(place, 12.0, self.look(id), hover);
                 draw_tile(p, place, action_icon(action), action_name(action), color);
             }
             Id::Width => {
@@ -1190,7 +1207,7 @@ impl View {
                 }
             }
             Id::Direction(reversed) => {
-                let color = p.button(place, 10.0, self.look(id), hover);
+                let color = p.button(place, 12.0, self.look(id), hover);
                 let (way, _) = directions(self.selected_edge(), reversed);
                 let text = if self.is_chosen(id) {
                     result(self.selected_edge(), edge.action)
@@ -1264,22 +1281,25 @@ fn label_row(spot: Spot) -> (f32, f32) {
 
 /// The place of an action on either page.
 fn tile_place(i: usize) -> Rect {
-    let x = 24.0 + (i % COLUMNS) as f32 * 100.0;
-    let y = 432.0 + (i / COLUMNS) as f32 * 74.0;
-    rect(x, y, 92.0, 66.0)
+    let x = 24.0 + (i % COLUMNS) as f32 * 133.0;
+    let y = 430.0 + (i / COLUMNS) as f32 * 52.0;
+    rect(x, y, 125.0, 44.0)
 }
 
 fn draw_tile(p: &mut Painter, place: Rect, icon: Icon, name: &str, color: u32) {
-    let (x, y) = (place.x + 9.0, place.y + 10.0);
-    p.icon(icon, x, y, 21.0, color);
-    let below = rect(x, place.y + 41.0, place.w - 11.0, 16.0);
-    p.text(name, BOLD, 11.5, Align::Left, below, color);
+    const ICON: f32 = 18.0;
+    let icon_x = place.x + 9.0;
+    let icon_y = place.y + (place.h - ICON) / 2.0;
+    p.icon(icon, icon_x, icon_y, ICON, color);
+    let label_x = icon_x + ICON + 6.0;
+    let label = rect(label_x, place.y, place.x + place.w - label_x - 4.0, place.h);
+    p.text(name, BOLD, 11.5, Align::Left, label, color);
 }
 
 /// Two dim lines in the space beside the tiles.
-fn note(p: &mut Painter, first: &str, second: &str) {
+fn note(p: &mut Painter, top: f32, first: &str, second: &str) {
     let dim = p.colors.dim;
-    for (text, y) in [(first, 484.0), (second, 502.0)] {
+    for (text, y) in [(first, top), (second, top + 18.0)] {
         let place = rect(440.0, y, 256.0, 18.0);
         p.text(text, FONT, 12.5, Align::Center, place, dim);
     }
@@ -1296,8 +1316,8 @@ fn draw_tap_text(p: &mut Painter, tap: &TapAction) {
             let text = "Click to record other keys.";
             p.text(text, FONT, 12.0, Align::Left, place, c.dim);
         }
-        TapAction::Off => note(p, "A tap here clicks,", "as it does now."),
-        _ => note(p, "A tap here does this", "instead of a click."),
+        TapAction::Off => note(p, 460.0, "A tap here clicks,", "as it does now."),
+        _ => note(p, 460.0, "A tap here does this", "instead of a click."),
     }
 }
 
@@ -1439,7 +1459,7 @@ fn action_icon(action: Action) -> Icon {
         Action::Scroll => icons::SCROLL,
         Action::Zoom => icons::ZOOM,
         Action::Shortcuts => icons::KEYS,
-        Action::Windows => icons::KEYS,
+        Action::Windows => icons::WINDOWS,
         Action::Off => icons::OFF,
     }
 }
@@ -1848,6 +1868,18 @@ mod tests {
     }
 
     #[test]
+    fn windows_action_says_what_it_does() {
+        let mut settings = Config::default().top;
+        settings.action = Action::Windows;
+        assert_eq!(action_name(Action::Windows), "Windows");
+        assert_eq!(result(Edge::Top, Action::Windows), "Next window");
+        assert_eq!(hint(Edge::Top, &settings), "Right for next window");
+        assert_eq!(hint(Edge::Left, &settings), "Up for next window");
+        settings.reversed = true;
+        assert_eq!(hint(Edge::Top, &settings), "Left for next window");
+    }
+
+    #[test]
     fn a_corner_opens_the_tap_page_and_an_edge_the_page_from_before() {
         let mut view = view();
         assert_eq!(view.page(), Page::Slide);
@@ -2068,21 +2100,30 @@ mod tests {
             view.focus = next;
         }
         view.focus = Id::Action(Action::Brightness);
-        assert_eq!(view.next_choice(false, true), Id::Action(Action::Zoom));
+        assert_eq!(view.next_choice(false, true), Id::Action(Action::Scroll));
+        view.focus = Id::Action(Action::Scroll);
+        assert_eq!(view.next_choice(false, true), Id::Action(Action::Windows));
+        view.focus = Id::Action(Action::Windows);
+        assert_eq!(
+            view.next_choice(false, true),
+            Id::Action(Action::Brightness)
+        );
+        view.focus = Id::Action(Action::Brightness);
+        assert_eq!(view.next_choice(true, true), Id::Action(Action::Windows));
         assert_eq!(view.next_choice(true, false), Id::Action(Action::Volume));
         view.focus = Id::Page(Page::Slide);
         assert_eq!(view.next_choice(false, false), Id::Page(Page::Tap));
 
         view.open_page(Page::Tap);
         for (from, to) in [
-            (Tile::Mute, Tile::Shortcut),
-            (Tile::Shortcut, Tile::Mute),
-            (Tile::PlayPause, Tile::Off),
-            // There is nothing below this one.
-            (Tile::Next, Tile::Next),
+            (Tile::Mute, Tile::Previous),
+            (Tile::Previous, Tile::Mute),
+            (Tile::PlayPause, Tile::Shortcut),
+            (Tile::Next, Tile::Off),
         ] {
             view.focus = Id::Tap(from);
             assert_eq!(view.next_choice(false, true), Id::Tap(to), "{from:?}");
+            assert_eq!(view.next_choice(true, true), Id::Tap(to), "{from:?}");
         }
         assert!(!tab_stops(&mut view).contains(&Id::TapKeys));
         view.choose_tap(Tile::Shortcut);
@@ -2571,6 +2612,14 @@ mod tests {
         let mut tap_off = light(true);
         tap_off.select_spot(Spot::Corner(Corner::TopLeft));
         tap_off.hover = Some(Id::Tap(Tile::Mute));
+        let mut windows_dark = light(true);
+        windows_dark.spot = Spot::Edge(Edge::Top);
+        windows_dark.config.top.action = Action::Windows;
+        while windows_dark.step(0.016, true) {}
+        let mut windows_light = light(false);
+        windows_light.spot = Spot::Edge(Edge::Top);
+        windows_light.config.top.action = Action::Windows;
+        while windows_light.step(0.016, true) {}
         for (name, mut view, scale) in [
             ("window-widths", widths, 1.0),
             ("window-off", off, 1.0),
@@ -2589,6 +2638,8 @@ mod tests {
             ("window-corner", corner, 1.0),
             ("window-tap-app", tap_app, 1.0),
             ("window-tap-off", tap_off, 1.0),
+            ("window-windows-dark", windows_dark, 1.0),
+            ("window-windows-light", windows_light, 1.0),
         ] {
             let begin = std::time::Instant::now();
             view.draw(scale);
