@@ -3,9 +3,16 @@
 // Remove this line when every part is in place.
 #![allow(dead_code)]
 
+mod demo;
+mod loader;
+mod overlay;
 mod render;
 mod scene;
+mod title;
 mod windows;
+
+pub use demo::{ARGUMENT, run as run_demo};
+pub use overlay::Switcher;
 
 /// Pixels with the alpha multiplied in, 0xAARRGGBB, rows from top to bottom.
 pub struct Picture {

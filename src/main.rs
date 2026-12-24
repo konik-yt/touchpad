@@ -49,6 +49,10 @@ fn main() {
         }
         return;
     }
+    if std::env::args().nth(1).as_deref() == Some(switcher::ARGUMENT) {
+        switcher::run_demo(std::env::args().nth(2).as_deref());
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some(settings::ARGUMENT) {
         if let Err(e) = settings::run() {
             tell(&format!("The settings window could not open: {e}"));
