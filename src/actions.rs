@@ -13,10 +13,14 @@ use crate::gesture::{Corner, Edge, Spot};
 use crate::keys;
 use crate::level::Slider;
 use crate::media::Media;
+use crate::switcher::Switcher;
 use crate::volume::Volume;
 
 /// How far the finger moves for each key press or wheel notch.
 pub const STEP_MM: f64 = 8.0;
+
+/// How far the finger moves to advance by one window.
+const WINDOW_MM: f64 = 10.0;
 
 /// The part of an edge that covers 0 to 100%, or a whole video. A finger cannot use the full
 /// length, because it has to start and stop on the pad.
@@ -27,6 +31,7 @@ pub struct Actions {
     laptop: Slider,
     external: Slider,
     media: Media,
+    switcher: Switcher,
     bar: Bar,
     slide: Option<Slide>,
 }
@@ -48,6 +53,7 @@ enum Kind {
     Track { steps: Steps, done: bool },
     Scroll { horizontal: bool, steps: Steps },
     Zoom { steps: Steps },
+    Windows,
 }
 
 struct KeyPair {
@@ -80,8 +86,16 @@ impl Actions {
                 move |position, length| bar.time(position, length),
                 move |forward| bar.no_track(forward),
             ),
+            switcher: Switcher::spawn(),
             bar,
             slide: None,
+        }
+    }
+
+    /// Prepares the window switcher if the pending touch could start it.
+    pub fn prepare(&self, config: &Config, edges: [Option<Edge>; 2]) {
+        if needs_switcher(config, edges) {
+            self.switcher.prepare();
         }
     }
 
@@ -137,7 +151,12 @@ impl Actions {
                 steps: Steps::new(STEP_MM / f64::from(keys::NOTCH)),
             },
             Action::Zoom => Kind::Zoom { steps },
-            Action::Windows | Action::Off => return,
+            Action::Windows => {
+                self.bar.begin(edge, None);
+                self.switcher.begin();
+                Kind::Windows
+            }
+            Action::Off => return,
         };
         self.slide = Some(Slide {
             kind,
@@ -206,22 +225,40 @@ impl Actions {
                     keys::zoom(notches);
                 }
             }
+            Kind::Windows => self.switcher.add((mm / WINDOW_MM) as f32),
         }
     }
 
     pub fn end(&mut self) {
-        let slide = self.slide.take();
-        if matches!(
-            slide.map(|s| s.kind),
-            Some(Kind::Volume | Kind::Brightness { .. } | Kind::Video | Kind::Track { .. })
-        ) {
-            self.bar.end();
-        }
+        self.finish(false);
     }
 
     pub fn cancel(&mut self) {
-        self.end();
+        self.finish(true);
     }
+
+    fn finish(&mut self, cancelled: bool) {
+        match self.slide.take().map(|s| s.kind) {
+            Some(Kind::Volume | Kind::Brightness { .. } | Kind::Video | Kind::Track { .. }) => {
+                self.bar.end();
+            }
+            Some(Kind::Windows) => {
+                if cancelled {
+                    self.switcher.cancel();
+                } else {
+                    self.switcher.end();
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn needs_switcher(config: &Config, edges: [Option<Edge>; 2]) -> bool {
+    edges
+        .into_iter()
+        .flatten()
+        .any(|edge| config.edge(edge).action == Action::Windows)
 }
 
 /// The side of the screen for the bar of a tap. A corner uses its left or right
@@ -290,6 +327,24 @@ mod tests {
         assert_eq!(screens(Screen::External, true), (false, true));
         assert_eq!(screens(Screen::Both, true), (true, true));
         assert_eq!(screens(Screen::Both, false), (false, true));
+    }
+
+    #[test]
+    fn switcher_prepares_only_when_a_pending_edge_has_windows() {
+        let mut config = Config::default();
+        assert!(!needs_switcher(&config, [None, None]));
+        assert!(!needs_switcher(
+            &config,
+            [Some(Edge::Bottom), Some(Edge::Left)]
+        ));
+
+        config.top.action = Action::Windows;
+        assert!(!needs_switcher(
+            &config,
+            [Some(Edge::Bottom), Some(Edge::Left)]
+        ));
+        assert!(needs_switcher(&config, [Some(Edge::Top), Some(Edge::Left)]));
+        assert!(needs_switcher(&config, [Some(Edge::Top), None]));
     }
 
     /// Runs each action and records what Windows receives. The hooks keep the

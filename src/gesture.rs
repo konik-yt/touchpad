@@ -98,6 +98,14 @@ impl Recognizer {
         matches!(self.state, State::Idle)
     }
 
+    /// The edges that a pending touch could still become.
+    pub fn pending_edges(&self) -> [Option<Edge>; 2] {
+        match self.state {
+            State::Pending { start } => [self.edge_for(start, true), self.edge_for(start, false)],
+            _ => [None, None],
+        }
+    }
+
     pub fn set_strips(&mut self, strips: Strips) {
         self.strips = strips;
     }
@@ -437,5 +445,42 @@ mod tests {
             r.update(&[at(100.0, 40.0)], false),
             Some(Event::Started(Edge::Right))
         );
+    }
+
+    #[test]
+    fn pending_edges_lists_what_a_touch_could_become() {
+        let mut r = Recognizer::new(W, H, STRIPS);
+        assert_eq!(r.pending_edges(), [None, None]);
+
+        // Middle of the pad is ignored.
+        r.update(&[at(60.0, 36.0)], false);
+        assert_eq!(r.pending_edges(), [None, None]);
+        r.update(&[], false);
+
+        // One edge strip.
+        r.update(&[at(2.0, 36.0)], false);
+        assert_eq!(r.pending_edges(), [None, Some(Edge::Left)]);
+        // Once the slide starts, it is no longer pending.
+        r.update(&[at(2.0, 30.0)], false);
+        assert_eq!(r.pending_edges(), [None, None]);
+        r.update(&[], false);
+
+        // A corner can become either edge.
+        r.update(&[at(2.0, 70.0)], false);
+        assert_eq!(r.pending_edges(), [Some(Edge::Bottom), Some(Edge::Left)]);
+        r.update(&[], false);
+
+        // A blocked landing is ignored, not pending.
+        r.update(&[at(2.0, 70.0)], true);
+        assert_eq!(r.pending_edges(), [None, None]);
+        r.update(&[], false);
+
+        // An edge that is off is not included.
+        r.set_strips(Strips {
+            bottom: None,
+            ..STRIPS
+        });
+        r.update(&[at(2.0, 70.0)], false);
+        assert_eq!(r.pending_edges(), [None, Some(Edge::Left)]);
     }
 }
