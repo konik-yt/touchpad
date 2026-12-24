@@ -58,7 +58,7 @@ const TITLE_GAP: f32 = 0.044;
 const TITLE_SLIDE: f32 = 0.06;
 const DOT_SPACING: f32 = 0.079;
 const DOT_RADIUS: f32 = 0.0031;
-const RISE: f32 = 0.068;
+const RISE: f32 = 0.056;
 
 /// The deck moves the floor by this many dots for each card. It is a whole
 /// number, so the floor looks the same whenever a card is in the middle.
@@ -294,8 +294,11 @@ impl Scene {
     /// Moves time forward.
     pub fn step(&mut self, seconds: f32) {
         self.started = true;
-        // `max` also turns a step that is not a number into 0.
-        let seconds = seconds.max(0.0).min(LONGEST_STEP);
+        let seconds = if seconds.is_nan() {
+            0.0
+        } else {
+            seconds.clamp(0.0, LONGEST_STEP)
+        };
         if !self.animate {
             self.jump();
             if let Some((leave, time)) = &mut self.leaving {
@@ -750,7 +753,7 @@ impl Scene {
                 let mut flat = 1.0;
                 for mound in &mounds {
                     let across = (x - mound.x) / mound.width;
-                    let along = (z - mound.z) / (unit * 0.24);
+                    let along = (z - mound.z) / (unit * 0.4);
                     flat *= 1.0 - mound.strength * bell(across * across + along * along);
                 }
                 for &age in &self.ripples {
@@ -789,7 +792,7 @@ impl Scene {
     }
 }
 
-/// How long the hero moves, and how long the whole phase takes.
+/// How long the card takes to reach its window.
 fn travel(leave: Leave) -> f32 {
     match leave {
         Leave::Switch => SWITCH,
@@ -797,6 +800,7 @@ fn travel(leave: Leave) -> f32 {
     }
 }
 
+/// How long the whole phase takes.
 fn length(leave: Leave) -> f32 {
     match leave {
         Leave::Switch => SWITCH + FADE,
