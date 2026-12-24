@@ -63,7 +63,7 @@ A card without a picture shows the icon of the program on a dark surface. That h
 
 The GPU parts are made when a finger lands on an edge that has this action, and freed after a minute without use. Without the action, the app never loads them.
 
-Pictures come from worker threads, nearest card first. They are kept in memory only while the deck is open.
+Pictures come from worker threads, nearest card first. They are kept in memory only while the deck is open. The picture of the window in front is taken when the finger lands. If no slide follows, it is freed with the GPU parts.
 
 ## Approaches
 
