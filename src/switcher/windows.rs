@@ -93,7 +93,7 @@ pub fn in_front(windows: &[Window]) -> Option<usize> {
 pub fn picture(window: &Window, limit: (u32, u32)) -> Option<Picture> {
     let hwnd = window.hwnd();
     // PrintWindow would wait for a window that hangs, so it has to answer first.
-    if unsafe { IsIconic(hwnd) }.as_bool() || ask(hwnd, WM_NULL, 0).is_none() {
+    if unsafe { IsIconic(hwnd) }.as_bool() || ask(hwnd, WM_NULL, 0, 200).is_none() {
         return None;
     }
     let mut protection = 0;
@@ -318,11 +318,16 @@ impl Dib {
         unsafe {
             let bitmap =
                 CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut memory, None, 0).ok()?;
+            let bitmap = Owned::new(bitmap);
             let dc = CreateCompatibleDC(None);
-            SelectObject(dc, bitmap.into());
+            // Windows runs out of these when a program leaks them.
+            if memory.is_null() || dc.is_invalid() {
+                return None;
+            }
+            SelectObject(dc, (*bitmap).into());
             Some(Self {
                 dc,
-                _bitmap: Owned::new(bitmap),
+                _bitmap: bitmap,
                 pixels: memory.cast(),
                 len: width as usize * height as usize,
             })
@@ -544,8 +549,7 @@ fn bitmap_size(bitmap: HBITMAP) -> (u32, u32) {
 }
 
 /// Sends a message to a window. `None` if the program does not answer in time.
-fn ask(hwnd: HWND, message: u32, value: u32) -> Option<usize> {
-    const LIMIT_MS: u32 = 50;
+fn ask(hwnd: HWND, message: u32, value: u32, limit_ms: u32) -> Option<usize> {
     let (value, mut answer) = (WPARAM(value as usize), 0);
     let answered = unsafe {
         SendMessageTimeoutW(
@@ -554,7 +558,7 @@ fn ask(hwnd: HWND, message: u32, value: u32) -> Option<usize> {
             value,
             LPARAM(0),
             SMTO_ABORTIFHUNG,
-            LIMIT_MS,
+            limit_ms,
             Some(&mut answer),
         )
     };
@@ -564,7 +568,7 @@ fn ask(hwnd: HWND, message: u32, value: u32) -> Option<usize> {
 /// The widest icon that the window or its class has, and its width. The icon
 /// belongs to the window.
 fn own_icon(hwnd: HWND) -> Option<(HICON, u32)> {
-    let own = |kind| ask(hwnd, WM_GETICON, kind).unwrap_or(0);
+    let own = |kind| ask(hwnd, WM_GETICON, kind, 50).unwrap_or(0);
     let class = unsafe { GetClassLongPtrW(hwnd, GCLP_HICON) };
     [class, own(ICON_SMALL2), own(ICON_BIG)]
         .into_iter()
@@ -658,6 +662,19 @@ mod tests {
             right,
             bottom,
         }
+    }
+
+    #[test]
+    fn a_window_that_is_gone_does_no_harm() {
+        let gone = Window {
+            handle: 0,
+            title: "Gone".into(),
+            frame: RECT::default(),
+            minimized: false,
+        };
+        assert!(picture(&gone, (100, 100)).is_none());
+        assert!(icon(&gone, 32).is_none());
+        assert!(!activate(&gone));
     }
 
     #[test]
