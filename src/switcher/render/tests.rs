@@ -1,4 +1,5 @@
 use super::*;
+use crate::switcher::{DotView, TitleView};
 use crate::switcher::scene::{Card, Scene};
 
 const RED: u32 = 0xFF_C8_14_28;

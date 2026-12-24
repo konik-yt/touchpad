@@ -408,4 +408,120 @@ mod tests {
             assert!(at(0.5) < LOOKUP_LIMIT.as_secs_f64() * 1000.0, "{name}");
         }
     }
+
+    /// Runs through every state of the app in a single process and asserts that
+    /// Private Working Set and Private Bytes stay well below 25 MB throughout.
+    #[test]
+    #[ignore = "measures memory across all app states"]
+    fn memory_audit() {
+        use crate::actions::Actions;
+        use crate::config::{Action, Config};
+        use crate::gesture::Edge;
+        use crate::tray::Tray;
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::System::Threading::GetCurrentProcess;
+
+        #[repr(C)]
+        #[derive(Default)]
+        struct Counters {
+            cb: u32,
+            page_fault_count: u32,
+            peak_ws: usize,
+            ws: usize,
+            q_peak_paged: usize,
+            q_paged: usize,
+            q_peak_nonpaged: usize,
+            q_nonpaged: usize,
+            pagefile: usize,
+            peak_pagefile: usize,
+            private_usage: usize,
+            private_ws: usize,
+            shared_commit: u64,
+        }
+        unsafe extern "system" {
+            fn K32GetProcessMemoryInfo(p: HANDLE, c: *mut Counters, cb: u32) -> i32;
+        }
+        let read = || {
+            let mut c = Counters {
+                cb: size_of::<Counters>() as u32,
+                ..Default::default()
+            };
+            unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) };
+            let mb = |b: usize| b as f64 / (1024.0 * 1024.0);
+            (mb(c.private_ws), mb(c.ws), mb(c.private_usage))
+        };
+        let check = |label: &str| {
+            let (pws, ws, priv_b) = read();
+            println!(
+                "{label:<44} PrivWS={pws:6.2} MB  WS={ws:6.2} MB  PrivBytes={priv_b:6.2} MB"
+            );
+            assert!(pws < 25.0, "{label}: PrivWS {pws:.2} MB >= 25 MB");
+            assert!(priv_b < 25.0, "{label}: PrivBytes {priv_b:.2} MB >= 25 MB");
+        };
+
+        check("0. test start");
+
+        let _tray = Tray::spawn(|_| {});
+        let mut actions = Actions::new();
+        thread::sleep(Duration::from_millis(250));
+        check("1. main app idle (all workers started)");
+
+        let mut cfg = Config::default();
+        actions.begin(Edge::Left, 72.0, &cfg);
+        actions.add(0.0, 0.0, Instant::now());
+        thread::sleep(Duration::from_millis(120));
+        check("2. volume bar shown");
+        actions.end();
+
+        actions.begin(Edge::Right, 72.0, &cfg);
+        actions.add(0.0, 0.0, Instant::now());
+        thread::sleep(Duration::from_millis(120));
+        check("3. brightness bar shown");
+        actions.end();
+
+        actions.begin(Edge::Bottom, 117.0, &cfg);
+        actions.add(0.0, 0.0, Instant::now());
+        thread::sleep(Duration::from_millis(250));
+        check("4. after video seek (WinRT GSMTC)");
+        actions.end();
+
+        thread::sleep(Duration::from_millis(1150));
+        check("5. idle after all sliders & bar hidden");
+
+        cfg.top.action = Action::Windows;
+        for cycle in 1..=3 {
+            actions.prepare(&cfg, [Some(Edge::Top), None]);
+            thread::sleep(Duration::from_millis(80));
+            actions.begin(Edge::Top, 117.0, &cfg);
+            let (mut max_pws, mut max_ws, mut max_priv) = (0.0f64, 0.0f64, 0.0f64);
+            for step in 0..35 {
+                if step % 7 == 0 {
+                    actions.add(10.0, 0.0, Instant::now());
+                }
+                thread::sleep(Duration::from_millis(40));
+                let (pws, ws, priv_b) = read();
+                max_pws = max_pws.max(pws);
+                max_ws = max_ws.max(ws);
+                max_priv = max_priv.max(priv_b);
+            }
+            println!(
+                "6.{cycle}. switcher PEAK during deck           PrivWS={max_pws:6.2} MB  WS={max_ws:6.2} MB  PrivBytes={max_priv:6.2} MB"
+            );
+            assert!(max_pws < 25.0, "switcher cycle {cycle} PrivWS {max_pws:.2} MB >= 25 MB");
+            assert!(max_priv < 25.0, "switcher cycle {cycle} PrivBytes {max_priv:.2} MB >= 25 MB");
+            actions.cancel();
+            thread::sleep(Duration::from_millis(500));
+            check(&format!("6.{cycle}. after switcher closed"));
+        }
+
+        // Verify Brightness LCD works and restores original value.
+        let mut b = Brightness::open().unwrap();
+        let orig = b.get().unwrap();
+        let other = if orig > 0.5 { orig - 0.01 } else { orig + 0.01 };
+        let t0 = Instant::now();
+        b.set(other).unwrap();
+        let set_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        b.set(orig).unwrap();
+        println!("Brightness (LCD ioctl) set: {set_ms:.2} ms (orig {:.0}%)", orig * 100.0);
+    }
 }

@@ -8,37 +8,31 @@ use std::ptr::null_mut;
 use std::time::{Duration, Instant};
 use std::{slice, thread};
 
-use windows::Win32::Foundation::{HWND, LPARAM, PROPERTYKEY, RECT, SIZE, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DWMWINDOWATTRIBUTE, DwmGetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
-    BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS,
-    DeleteDC, GdiFlush, GetDIBits, GetMonitorInfoW, GetObjectW, HBITMAP, HDC,
-    MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect, PatBlt, SelectObject, WHITENESS,
+    BITMAP, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC,
+    CreateDIBSection, DIB_RGB_COLORS, DeleteDC, GdiFlush, GetDC, GetMonitorInfoW, GetObjectW,
+    HALFTONE, HBITMAP, HDC, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect, PatBlt,
+    ReleaseDC, SRCCOPY, SelectObject, SetBrushOrgEx, SetStretchBltMode, StretchBlt, WHITENESS,
 };
 use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
-use windows::Win32::System::Com::{
-    COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
-};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_MOUSE, IsWindowEnabled, MOUSEEVENTF_MOVE, MOUSEINPUT, SendInput,
 };
-use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
-use windows::Win32::UI::Shell::{
-    IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_ICONONLY,
-};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DI_MASK, DI_NORMAL, DrawIconEx, EnumWindows, GA_ROOT, GA_ROOTOWNER, GCLP_HICON, GW_OWNER,
-    GWL_EXSTYLE, GetAncestor, GetClassLongPtrW, GetForegroundWindow, GetIconInfo,
-    GetLastActivePopup, GetShellWindow, GetWindow, GetWindowDisplayAffinity, GetWindowLongW,
-    GetWindowPlacement, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
+    DI_MASK, DI_NORMAL, DrawIconEx, EnumChildWindows, EnumWindows, GA_ROOT, GA_ROOTOWNER,
+    GCLP_HICON, GW_OWNER, GWL_EXSTYLE, GetAncestor, GetClassLongPtrW, GetForegroundWindow,
+    GetIconInfo, GetLastActivePopup, GetShellWindow, GetWindow, GetWindowDisplayAffinity,
+    GetWindowLongW, GetWindowPlacement, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
     GetWindowThreadProcessId, HICON, ICON_BIG, ICON_SMALL2, ICONINFO, IsIconic, IsWindow,
     IsWindowVisible, PrivateExtractIconsW, SMTO_ABORTIFHUNG, SW_RESTORE, SendMessageTimeoutW,
     SetForegroundWindow, ShowWindowAsync, WDA_NONE, WINDOW_EX_STYLE, WINDOWPLACEMENT, WM_GETICON,
     WM_NULL, WPF_RESTORETOMAXIMIZED, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
-use windows::core::{BOOL, GUID, HSTRING, Owned};
+use windows::core::{BOOL, Owned};
 
 use crate::foreground;
 
@@ -48,11 +42,6 @@ use super::Picture;
 const MAX_CHAIN: usize = 64;
 /// The alpha of a pixel that hides what is behind it.
 const OPAQUE: u32 = 0xFF00_0000;
-/// `PKEY_AppUserModel_ID`, the app that a window says it belongs to.
-const APP_ID: PROPERTYKEY = PROPERTYKEY {
-    fmtid: GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3),
-    pid: 5,
-};
 
 #[derive(Debug, Clone)]
 pub struct Window {
@@ -107,24 +96,78 @@ pub fn picture(window: &Window, limit: (u32, u32)) -> Option<Picture> {
     unsafe { GetWindowRect(hwnd, &mut rect) }.ok()?;
     let crop = crop(rect, visible_frame(hwnd))?;
     let width = (rect.right - rect.left) as u32;
-    let bitmap = Dib::new(width, (rect.bottom - rect.top) as u32)?;
+    let height = (rect.bottom - rect.top) as u32;
+    let crop_w = (crop.right - crop.left) as u32;
+    let crop_h = (crop.bottom - crop.top) as u32;
+    let (out_w, out_h) = fit((crop_w, crop_h), limit);
+
+    // Capture into a device-dependent bitmap (lives in GDI/DWM memory instead of
+    // this process's private working set) and scale-crop straight into the small
+    // target DIB so even a maximized 4K window never spikes process memory.
+    let ddb = Ddb::new(width, height)?;
     // Without this flag, windows that draw with the GPU stay black.
     const PW_RENDERFULLCONTENT: PRINT_WINDOW_FLAGS = PRINT_WINDOW_FLAGS(2);
-    if !unsafe { PrintWindow(hwnd, bitmap.dc, PW_RENDERFULLCONTENT) }.as_bool() {
+    if !unsafe { PrintWindow(hwnd, ddb.dc, PW_RENDERFULLCONTENT) }.as_bool() {
         return None;
     }
-    cut_out(bitmap.pixels(), width, crop, limit)
+    let small = Dib::new(out_w, out_h)?;
+    unsafe {
+        if (out_w, out_h) == (crop_w, crop_h) {
+            BitBlt(
+                small.dc,
+                0,
+                0,
+                out_w as i32,
+                out_h as i32,
+                Some(ddb.dc),
+                crop.left,
+                crop.top,
+                SRCCOPY,
+            )
+            .ok()?;
+        } else {
+            SetStretchBltMode(small.dc, HALFTONE);
+            let _ = SetBrushOrgEx(small.dc, 0, 0, None);
+            if !StretchBlt(
+                small.dc,
+                0,
+                0,
+                out_w as i32,
+                out_h as i32,
+                Some(ddb.dc),
+                crop.left,
+                crop.top,
+                crop_w as i32,
+                crop_h as i32,
+                SRCCOPY,
+            )
+            .as_bool()
+            {
+                return None;
+            }
+        }
+    }
+    drop(ddb);
+    let mut pixels: Vec<u32> = small.pixels().iter().map(|&p| p | OPAQUE).collect();
+    if pixels.iter().all(|&p| p == OPAQUE) {
+        return None;
+    }
+    pixels.shrink_to_fit();
+    Some(Picture {
+        width: out_w,
+        height: out_h,
+        pixels,
+    })
 }
 
 /// The icon of the window, or of its program, about `size` pixels wide.
+/// Avoids Shell COM (`IShellItemImageFactory`), which permanently loads ~22 MB
+/// of Windows Storage/Shell DLLs into the process.
 pub fn icon(window: &Window, size: u32) -> Option<Picture> {
     let hwnd = window.hwnd();
-    // Store apps and browser apps tell which app they are.
-    if let Some(icon) = app_icon(hwnd, size) {
-        return Some(icon);
-    }
-    let program = foreground::owner(hwnd);
-    let own = own_icon(hwnd);
+    let target = uwp_child(hwnd).unwrap_or(hwnd);
+    let program = foreground::owner(target).or_else(|| foreground::owner(hwnd));
+    let own = own_icon(hwnd).or_else(|| (target != hwnd).then(|| own_icon(target)).flatten());
     let from_window = || own.and_then(|(icon, _)| draw_icon(icon, size));
     let from_file = || file_icon(&program.as_ref()?.path, size);
 
@@ -136,6 +179,31 @@ pub fn icon(window: &Window, size: u32) -> Option<Picture> {
     } else {
         from_file().or_else(from_window)
     }
+}
+
+/// For Store apps hosted inside `ApplicationFrameHost.exe`, finds the child
+/// window owned by the actual app process so its executable icon can be read.
+fn uwp_child(hwnd: HWND) -> Option<HWND> {
+    let owner = foreground::owner(hwnd)?;
+    if !owner.name().eq_ignore_ascii_case("ApplicationFrameHost.exe") {
+        return None;
+    }
+    let mut host_pid = 0u32;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut host_pid)) };
+    let mut state = (host_pid, HWND::default());
+    let _ = unsafe { EnumChildWindows(Some(hwnd), Some(find_child), LPARAM(&raw mut state as isize)) };
+    (!state.1.is_invalid()).then_some(state.1)
+}
+
+unsafe extern "system" fn find_child(child: HWND, param: LPARAM) -> BOOL {
+    let state = unsafe { &mut *(param.0 as *mut (u32, HWND)) };
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(child, Some(&mut pid)) };
+    if pid != 0 && pid != state.0 {
+        state.1 = child;
+        return false.into();
+    }
+    true.into()
 }
 
 /// Brings a window to the front, and opens it again if it is minimized. Returns
@@ -319,6 +387,49 @@ fn from_work_area(normal: RECT, monitor: RECT, work: RECT) -> RECT {
     }
 }
 
+/// A device-dependent bitmap in GDI memory for capturing full-size windows
+/// without committing a large buffer inside this process.
+struct Ddb {
+    dc: HDC,
+    /// Freed after `drop` deletes `dc`.
+    _bitmap: Owned<HBITMAP>,
+}
+
+impl Ddb {
+    fn new(width: u32, height: u32) -> Option<Self> {
+        unsafe {
+            let screen = GetDC(None);
+            if screen.is_invalid() {
+                return None;
+            }
+            let dc = CreateCompatibleDC(Some(screen));
+            let bitmap = CreateCompatibleBitmap(screen, width as i32, height as i32);
+            ReleaseDC(None, screen);
+            if dc.is_invalid() || bitmap.is_invalid() {
+                if !dc.is_invalid() {
+                    let _ = DeleteDC(dc);
+                }
+                if !bitmap.is_invalid() {
+                    let _ = Owned::new(bitmap);
+                }
+                return None;
+            }
+            let bitmap = Owned::new(bitmap);
+            SelectObject(dc, (*bitmap).into());
+            Some(Self {
+                dc,
+                _bitmap: bitmap,
+            })
+        }
+    }
+}
+
+impl Drop for Ddb {
+    fn drop(&mut self) {
+        let _ = unsafe { DeleteDC(self.dc) };
+    }
+}
+
 /// A bitmap in memory that Windows can draw on.
 struct Dib {
     dc: HDC,
@@ -405,6 +516,7 @@ fn fit((width, height): (u32, u32), limit: (u32, u32)) -> (u32, u32) {
 /// Cuts `crop` out of a picture with rows of `stride` pixels, makes it opaque
 /// and shrinks it into `limit`. `None` if all is black, because then the window
 /// has drawn nothing.
+#[cfg(test)]
 fn cut_out(pixels: &[u32], stride: u32, crop: RECT, limit: (u32, u32)) -> Option<Picture> {
     let columns = crop.left as usize..crop.right as usize;
     let rows = crop.top as usize..crop.bottom as usize;
@@ -434,6 +546,7 @@ fn cut_out(pixels: &[u32], stride: u32, crop: RECT, limit: (u32, u32)) -> Option
 
 /// Makes an opaque picture smaller. Every new pixel is the exact average of the
 /// area that it covers, so a pixel on an edge counts for both sides in part.
+#[cfg(test)]
 fn shrink(pixels: &[u32], from: (u32, u32), to: (u32, u32)) -> Vec<u32> {
     let per_area = 1.0 / (f64::from(from.0) * f64::from(from.1));
     let mut result = Vec::with_capacity(to.0 as usize * to.1 as usize);
@@ -461,6 +574,7 @@ fn shrink(pixels: &[u32], from: (u32, u32), to: (u32, u32)) -> Vec<u32> {
 }
 
 /// Adds up the colours of a line for every pixel of the shorter `row`.
+#[cfg(test)]
 fn shrink_line(line: &[u32], row: &mut [[u32; 3]]) {
     let (from, to) = (line.len() as u32, row.len() as u32);
     let mut missing = from;
@@ -484,6 +598,7 @@ fn shrink_line(line: &[u32], row: &mut [[u32; 3]]) {
     }
 }
 
+#[cfg(test)]
 fn add(sums: &mut [[u64; 3]], row: &[[u32; 3]], share: u32) {
     for (sum, color) in sums.iter_mut().zip(row) {
         for (sum, &color) in sum.iter_mut().zip(color) {
@@ -496,66 +611,6 @@ fn add(sums: &mut [[u64; 3]], row: &[[u32; 3]], share: u32) {
 fn runs_others(program: &str) -> bool {
     let program = program.to_lowercase();
     program.starts_with("java") || program.starts_with("python")
-}
-
-/// COM on this thread, until this is dropped.
-struct Com(bool);
-
-impl Com {
-    /// This fails if the thread already uses COM in another way. COM works then
-    /// too, but must not be ended here.
-    fn start() -> Self {
-        let mode = COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE;
-        Self(unsafe { CoInitializeEx(None, mode) }.is_ok())
-    }
-}
-
-impl Drop for Com {
-    fn drop(&mut self) {
-        if self.0 {
-            unsafe { CoUninitialize() };
-        }
-    }
-}
-
-/// The icon in the Start menu of the app that the window says it belongs to.
-fn app_icon(hwnd: HWND, size: u32) -> Option<Picture> {
-    let _com = Com::start();
-    unsafe {
-        let store: IPropertyStore = SHGetPropertyStoreForWindow(hwnd).ok()?;
-        let app = store.GetValue(&APP_ID).ok()?.to_string();
-        if app.is_empty() {
-            return None;
-        }
-        let name = HSTRING::from(format!("shell:AppsFolder\\{app}"));
-        let item: IShellItemImageFactory = SHCreateItemFromParsingName(&name, None).ok()?;
-        let side = size as i32;
-        let bitmap = item.GetImage(SIZE { cx: side, cy: side }, SIIGBF_ICONONLY);
-        bitmap_picture(&Owned::new(bitmap.ok()?))
-    }
-}
-
-fn bitmap_picture(bitmap: &Owned<HBITMAP>) -> Option<Picture> {
-    let (width, height) = bitmap_size(**bitmap);
-    let copy = Dib::new(width, height)?;
-    let mut info = bitmap_info(width, height);
-    let memory = Some(copy.pixels.cast());
-    unsafe {
-        GetDIBits(
-            copy.dc,
-            **bitmap,
-            0,
-            height,
-            memory,
-            &mut info,
-            DIB_RGB_COLORS,
-        )
-    };
-    let mut pixels = copy.pixels().to_vec();
-    if pixels.iter().all(|pixel| pixel >> 24 == 0) && pixels.iter().any(|&pixel| pixel != 0) {
-        pixels.iter_mut().for_each(|pixel| *pixel |= OPAQUE);
-    }
-    icon_picture(pixels, width, height)
 }
 
 fn bitmap_size(bitmap: HBITMAP) -> (u32, u32) {
@@ -676,7 +731,7 @@ mod tests {
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateIconIndirect, CreateWindowExW, DestroyWindow, SetWindowTextW, WS_POPUP, WS_VISIBLE,
     };
-    use windows::core::{PCWSTR, w};
+    use windows::core::{HSTRING, PCWSTR, w};
 
     use super::*;
 

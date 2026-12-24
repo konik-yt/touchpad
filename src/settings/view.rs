@@ -143,12 +143,15 @@ pub struct View {
     /// One for each program in `config`.
     entries: Vec<Entry>,
     drag: Option<Drag>,
-    /// Everything except the dots, lights and labels, which can move or change
-    /// for every frame. `None` after a change.
-    still: Option<Canvas>,
-    /// The window and the pad without any controls. `None` after a change of
-    /// the size, the theme or the touchpad.
-    empty: Option<Canvas>,
+    /// Cached backdrop canvas: at most one full-window canvas is kept at a time.
+    cache: Option<Cache>,
+}
+
+enum Cache {
+    /// The window and the pad without any controls.
+    Empty(Canvas),
+    /// Everything except the dots, lights and labels, kept only while animating.
+    Still(Canvas),
 }
 
 /// A program in the row, with what it takes to draw it.
@@ -266,8 +269,7 @@ impl View {
             pad,
             entries: Vec::new(),
             drag: None,
-            still: None,
-            empty: None,
+            cache: None,
         };
         view.refresh();
         view
@@ -275,13 +277,19 @@ impl View {
 
     /// Call this after a change to anything except the touches.
     pub fn changed(&mut self) {
-        self.still = None;
+        if matches!(self.cache, Some(Cache::Still(_))) {
+            self.cache = None;
+        }
     }
 
     /// Call this after a change of the size or the theme.
     pub fn restyled(&mut self) {
-        self.empty = None;
-        self.changed();
+        self.cache = None;
+    }
+
+    /// Releases cached canvases when the window is idle in the background.
+    pub fn trim(&mut self) {
+        self.cache = None;
     }
 
     pub fn touch(&mut self, pad: (f64, f64), contacts: &[Contact]) {
@@ -887,11 +895,39 @@ impl View {
     }
 
     pub fn draw(&mut self, scale: f32) -> Canvas {
+        self.draw_frame(scale, false)
+    }
+
+    /// Draws an animation frame, caching the static controls in place of the
+    /// empty backdrop so at most one full-window canvas is cached.
+    pub fn draw_animating(&mut self, scale: f32) -> Canvas {
+        self.draw_frame(scale, true)
+    }
+
+    fn draw_frame(&mut self, scale: f32, animating: bool) -> Canvas {
+        let mut canvas = if animating {
+            if !matches!(self.cache, Some(Cache::Still(_))) {
+                let base = match self.cache.take() {
+                    Some(Cache::Empty(empty)) => empty,
+                    _ => self.draw_empty(scale),
+                };
+                self.cache = Some(Cache::Still(self.paint_controls(base, scale)));
+            }
+            let Some(Cache::Still(still)) = &self.cache else {
+                unreachable!();
+            };
+            copy(still)
+        } else {
+            if !matches!(self.cache, Some(Cache::Empty(_))) {
+                self.cache = None;
+                self.cache = Some(Cache::Empty(self.draw_empty(scale)));
+            }
+            let Some(Cache::Empty(empty)) = &self.cache else {
+                unreachable!();
+            };
+            self.paint_controls(copy(empty), scale)
+        };
         let colors = self.colors();
-        if self.still.is_none() {
-            self.still = Some(self.draw_still(scale));
-        }
-        let mut canvas = copy(self.still.as_ref().unwrap());
         let shown = Shown {
             widths: self.widths(),
             taps: self.corner_taps(),
@@ -937,13 +973,10 @@ impl View {
         p.canvas
     }
 
-    fn draw_still(&mut self, scale: f32) -> Canvas {
+    fn paint_controls(&mut self, canvas: Canvas, scale: f32) -> Canvas {
         let colors = self.colors();
-        if self.empty.is_none() {
-            self.empty = Some(self.draw_empty(scale));
-        }
         let mut p = Painter {
-            canvas: copy(self.empty.as_ref().unwrap()),
+            canvas,
             scale,
             colors,
         };

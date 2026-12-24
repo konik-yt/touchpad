@@ -51,8 +51,10 @@ pub struct Style {
 pub struct Canvas {
     pub width: i32,
     pub height: i32,
-    /// GDI+ writes to this memory, so it must not move or resize.
-    pixels: Box<[u32]>,
+    /// Backed directly by a GDI DIB section so `show_on` needs no copy.
+    dib: HBITMAP,
+    pixels: *mut u32,
+    len: usize,
     bitmap: *mut GpBitmap,
     graphics: *mut GpGraphics,
 }
@@ -60,25 +62,44 @@ pub struct Canvas {
 impl Canvas {
     pub fn new(width: i32, height: i32) -> Self {
         start();
-        let mut pixels = vec![0u32; (width * height) as usize].into_boxed_slice();
-        let (mut bitmap, mut graphics) = (null_mut(), null_mut());
-        unsafe {
-            GdipCreateBitmapFromScan0(
-                width,
-                height,
-                width * 4,
-                PIXEL_FORMAT,
-                Some(pixels.as_mut_ptr().cast()),
-                &mut bitmap,
-            );
-            GdipGetImageGraphicsContext(bitmap.cast(), &mut graphics);
-            GdipSetSmoothingMode(graphics, SmoothingModeAntiAlias);
-            GdipSetTextRenderingHint(graphics, TextRenderingHintAntiAlias);
-        }
+        let len = (width * height) as usize;
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                // Negative means the first row is at the top.
+                biHeight: -height,
+                biPlanes: 1,
+                biBitCount: 32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let (mut memory, mut bitmap, mut graphics) = (null_mut(), null_mut(), null_mut());
+        let dib = unsafe {
+            let dib = CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut memory, None, 0)
+                .unwrap_or_default();
+            if !memory.is_null() {
+                GdipCreateBitmapFromScan0(
+                    width,
+                    height,
+                    width * 4,
+                    PIXEL_FORMAT,
+                    Some(memory.cast()),
+                    &mut bitmap,
+                );
+                GdipGetImageGraphicsContext(bitmap.cast(), &mut graphics);
+                GdipSetSmoothingMode(graphics, SmoothingModeAntiAlias);
+                GdipSetTextRenderingHint(graphics, TextRenderingHintAntiAlias);
+            }
+            dib
+        };
         Self {
             width,
             height,
-            pixels,
+            dib,
+            pixels: memory.cast(),
+            len,
             bitmap,
             graphics,
         }
@@ -86,14 +107,23 @@ impl Canvas {
 
     /// The rows from top to bottom.
     pub fn pixels(&self) -> &[u32] {
-        unsafe { GdipFlush(self.graphics, FlushIntentionSync) };
-        // GDI+ writes behind Rust's back, so read each value from memory.
-        std::hint::black_box(&self.pixels)
+        unsafe {
+            GdipFlush(self.graphics, FlushIntentionSync);
+            if self.pixels.is_null() {
+                return &[];
+            }
+            std::slice::from_raw_parts(self.pixels, self.len)
+        }
     }
 
     pub fn pixels_mut(&mut self) -> &mut [u32] {
-        unsafe { GdipFlush(self.graphics, FlushIntentionSync) };
-        std::hint::black_box(&mut self.pixels)
+        unsafe {
+            GdipFlush(self.graphics, FlushIntentionSync);
+            if self.pixels.is_null() {
+                return &mut [];
+            }
+            std::slice::from_raw_parts_mut(self.pixels, self.len)
+        }
     }
 
     /// Fills a shape with straight sides.
@@ -256,10 +286,10 @@ impl Canvas {
             cx: self.width,
             cy: self.height,
         };
-        let bitmap = self.bitmap()?;
         unsafe {
+            GdipFlush(self.graphics, FlushIntentionSync);
             let dc = CreateCompatibleDC(None);
-            let previous = SelectObject(dc, bitmap.into());
+            let previous = SelectObject(dc, self.dib.into());
             let result = UpdateLayeredWindow(
                 window,
                 None,
@@ -273,7 +303,6 @@ impl Canvas {
             );
             SelectObject(dc, previous);
             let _ = DeleteDC(dc);
-            let _ = DeleteObject(bitmap.into());
             result
         }
     }
@@ -314,6 +343,9 @@ impl Drop for Canvas {
         unsafe {
             GdipDeleteGraphics(self.graphics);
             GdipDisposeImage(self.bitmap.cast());
+            if !self.dib.is_invalid() {
+                let _ = DeleteObject(self.dib.into());
+            }
         }
     }
 }

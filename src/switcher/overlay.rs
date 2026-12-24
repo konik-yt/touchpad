@@ -18,15 +18,14 @@ use super::loader::{self, Loaded};
 use super::render::Renderer;
 use super::scene::{Card, Scene};
 use super::windows::{self as open, Window};
-use super::{Frame, Picture, Place};
+use super::{Picture, Place};
 use crate::theme;
 
 /// Wakes the thread after a command or a picture was sent.
 const WM_WAKE: u32 = WM_APP;
-/// Frees the GPU parts after a while without use. They take more than 100 MB, and
-/// about 85 ms to make when a finger lands on the edge.
+/// Frees an unused early capture if no slide follows a finger landing.
 const FREE_TIMER: usize = 1;
-const FREE_MS: u32 = 5_000;
+const FREE_MS: u32 = 2_000;
 
 /// How long the first frame waits for the picture of the window in front.
 /// Without it, a card with an icon would cover the window for a moment.
@@ -121,14 +120,13 @@ fn create_window() -> Result<HWND> {
     unsafe {
         RegisterClassW(&class);
         let window = CreateWindowExW(
-            // Never takes focus or clicks, stays out of Alt+Tab, and has no
-            // surface of its own, because the GPU draws it.
+            // Never takes focus or clicks, stays out of Alt+Tab, and blends
+            // per-pixel alpha via DWM.
             WS_EX_LAYERED
                 | WS_EX_TRANSPARENT
                 | WS_EX_NOACTIVATE
                 | WS_EX_TOOLWINDOW
-                | WS_EX_TOPMOST
-                | WS_EX_NOREDIRECTIONBITMAP,
+                | WS_EX_TOPMOST,
             class.lpszClassName,
             None,
             WS_POPUP,
@@ -420,23 +418,18 @@ impl Overlay {
         (windows, front)
     }
 
-    /// Makes the GPU parts and takes the picture of the window in front, which
-    /// are the slow parts of `begin`.
+    /// Takes the picture of the window in front, which is the slow part of `begin`.
     fn prepare(&mut self) {
         if self.deck.is_some() {
             return;
         }
         let (windows, front) = self.find_windows();
         let front = front.map(|i| &windows[i]);
-        let result = Monitor::find(self.fixed, front).and_then(|monitor| {
+        if let Ok(monitor) = Monitor::find(self.fixed, front) {
+            let limit = loader::picture_limit(monitor.size(), windows.len(), true);
             self.early = front
                 .filter(|front| !front.minimized)
-                .map(|front| Early::take(front, monitor.size()));
-            self.make_renderer(monitor)
-        });
-        if let Err(e) = result {
-            eprintln!("The window switcher could not get ready: {e}");
-            self.renderer = None;
+                .map(|front| Early::take(front, limit));
         }
         self.free_later();
     }
@@ -495,9 +488,10 @@ impl Overlay {
         // picture before anything appears.
         let mut has_first = false;
         if from_front && !windows[0].minimized {
+            let front_limit = loader::picture_limit(size, windows.len(), true);
             let early = early
                 .filter(|early| early.window == windows[0].handle && early.taken.elapsed() < FRESH)
-                .unwrap_or_else(|| Early::take(&windows[0], size));
+                .unwrap_or_else(|| Early::take(&windows[0], front_limit));
             if let Ok(Some(picture)) = early.picture.recv_timeout(PATIENCE) {
                 renderer.set_picture(0, &picture)?;
                 scene.picture_arrived(0);
@@ -599,16 +593,11 @@ impl Overlay {
         Ok(())
     }
 
-    /// Takes the deck off the screen and forgets its pictures.
+    /// Takes the deck off the screen and immediately frees its buffers and pictures.
     fn close(&mut self) {
         let _ = unsafe { ShowWindow(self.window, SW_HIDE) };
-        if let Some(renderer) = &mut self.renderer {
-            renderer.clear(0);
-            // The next deck must not begin with the last frame of this one.
-            if renderer.draw(&Frame::default(), 1.0).is_err() {
-                self.renderer = None;
-            }
-        }
+        self.renderer = None;
+        self.early = None;
         if let Some(Deck { report, .. }) = self.deck.take() {
             println!(
                 "Switcher closed. First frame after {:.1} ms, {} frames, slowest {:.2} ms.",
@@ -617,7 +606,6 @@ impl Overlay {
                 report.slowest.as_secs_f64() * 1000.0
             );
         }
-        self.free_later();
     }
 }
 
