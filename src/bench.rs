@@ -452,9 +452,7 @@ mod tests {
         };
         let check = |label: &str| {
             let (pws, ws, priv_b) = read();
-            println!(
-                "{label:<44} PrivWS={pws:6.2} MB  WS={ws:6.2} MB  PrivBytes={priv_b:6.2} MB"
-            );
+            println!("{label:<44} PrivWS={pws:6.2} MB  WS={ws:6.2} MB  PrivBytes={priv_b:6.2} MB");
             assert!(pws < 25.0, "{label}: PrivWS {pws:.2} MB >= 25 MB");
             assert!(priv_b < 25.0, "{label}: PrivBytes {priv_b:.2} MB >= 25 MB");
         };
@@ -507,8 +505,14 @@ mod tests {
             println!(
                 "6.{cycle}. switcher PEAK during deck           PrivWS={max_pws:6.2} MB  WS={max_ws:6.2} MB  PrivBytes={max_priv:6.2} MB"
             );
-            assert!(max_pws < 25.0, "switcher cycle {cycle} PrivWS {max_pws:.2} MB >= 25 MB");
-            assert!(max_priv < 25.0, "switcher cycle {cycle} PrivBytes {max_priv:.2} MB >= 25 MB");
+            assert!(
+                max_pws < 25.0,
+                "switcher cycle {cycle} PrivWS {max_pws:.2} MB >= 25 MB"
+            );
+            assert!(
+                max_priv < 25.0,
+                "switcher cycle {cycle} PrivBytes {max_priv:.2} MB >= 25 MB"
+            );
             actions.cancel();
             thread::sleep(Duration::from_millis(500));
             check(&format!("6.{cycle}. after switcher closed"));
@@ -522,6 +526,9 @@ mod tests {
         b.set(other).unwrap();
         let set_ms = t0.elapsed().as_secs_f64() * 1000.0;
         b.set(orig).unwrap();
-        println!("Brightness (LCD ioctl) set: {set_ms:.2} ms (orig {:.0}%)", orig * 100.0);
+        println!(
+            "Brightness (LCD ioctl) set: {set_ms:.2} ms (orig {:.0}%)",
+            orig * 100.0
+        );
     }
 }

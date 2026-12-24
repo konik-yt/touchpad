@@ -185,13 +185,22 @@ pub fn icon(window: &Window, size: u32) -> Option<Picture> {
 /// window owned by the actual app process so its executable icon can be read.
 fn uwp_child(hwnd: HWND) -> Option<HWND> {
     let owner = foreground::owner(hwnd)?;
-    if !owner.name().eq_ignore_ascii_case("ApplicationFrameHost.exe") {
+    if !owner
+        .name()
+        .eq_ignore_ascii_case("ApplicationFrameHost.exe")
+    {
         return None;
     }
     let mut host_pid = 0u32;
     unsafe { GetWindowThreadProcessId(hwnd, Some(&mut host_pid)) };
     let mut state = (host_pid, HWND::default());
-    let _ = unsafe { EnumChildWindows(Some(hwnd), Some(find_child), LPARAM(&raw mut state as isize)) };
+    let _ = unsafe {
+        EnumChildWindows(
+            Some(hwnd),
+            Some(find_child),
+            LPARAM(&raw mut state as isize),
+        )
+    };
     (!state.1.is_invalid()).then_some(state.1)
 }
 

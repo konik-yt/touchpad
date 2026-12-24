@@ -122,11 +122,7 @@ fn create_window() -> Result<HWND> {
         let window = CreateWindowExW(
             // Never takes focus or clicks, stays out of Alt+Tab, and blends
             // per-pixel alpha via DWM.
-            WS_EX_LAYERED
-                | WS_EX_TRANSPARENT
-                | WS_EX_NOACTIVATE
-                | WS_EX_TOOLWINDOW
-                | WS_EX_TOPMOST,
+            WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
             class.lpszClassName,
             None,
             WS_POPUP,

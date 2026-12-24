@@ -72,34 +72,38 @@ pub fn start(
     let front_limit = picture_limit(screen, count, true);
 
     let pic_sender = sender.clone();
-    let _ = thread::Builder::new().stack_size(256 * 1024).spawn(move || {
-        for (index, window) in queue {
-            let cap = if index == 0 { front_limit } else { limit };
-            if let Some(picture) = open::picture(&window, cap) {
-                if pic_sender.send(Loaded::Picture(index, picture)).is_err() {
+    let _ = thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(move || {
+            for (index, window) in queue {
+                let cap = if index == 0 { front_limit } else { limit };
+                if let Some(picture) = open::picture(&window, cap) {
+                    if pic_sender.send(Loaded::Picture(index, picture)).is_err() {
+                        return;
+                    }
+                    wake(overlay);
+                }
+            }
+        });
+
+    let windows: Vec<_> = order.iter().map(|&i| (i, windows[i].clone())).collect();
+    let _ = thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(move || {
+            for (index, window) in windows {
+                let icon = open::icon(&window, (ICON * scale) as u32);
+                let title = title::draw(&window.title, icon.as_ref(), screen.0, scale);
+                if sender.send(Loaded::Title(index, title)).is_err() {
+                    return;
+                }
+                if let Some(icon) = icon
+                    && sender.send(Loaded::Icon(index, icon)).is_err()
+                {
                     return;
                 }
                 wake(overlay);
             }
-        }
-    });
-
-    let windows: Vec<_> = order.iter().map(|&i| (i, windows[i].clone())).collect();
-    let _ = thread::Builder::new().stack_size(256 * 1024).spawn(move || {
-        for (index, window) in windows {
-            let icon = open::icon(&window, (ICON * scale) as u32);
-            let title = title::draw(&window.title, icon.as_ref(), screen.0, scale);
-            if sender.send(Loaded::Title(index, title)).is_err() {
-                return;
-            }
-            if let Some(icon) = icon
-                && sender.send(Loaded::Icon(index, icon)).is_err()
-            {
-                return;
-            }
-            wake(overlay);
-        }
-    });
+        });
     receiver
 }
 
@@ -133,7 +137,10 @@ mod tests {
                     * u64::from(other.0)
                     * u64::from(other.1);
             // Generous rounding slack around TOTAL_PIXELS (~5 MB).
-            assert!(total <= TOTAL_PIXELS + 150_000, "count={count} total={total}");
+            assert!(
+                total <= TOTAL_PIXELS + 150_000,
+                "count={count} total={total}"
+            );
         }
     }
 }

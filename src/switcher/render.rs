@@ -24,11 +24,31 @@ const HALO_REACH: f32 = 47.0;
 /// How far the glow of a lit dot reaches, in radii.
 const GLOW_REACH: f32 = 4.0;
 
-const BACKDROP: [f32; 3] = [0x06 as f32 / 255.0, 0x0B as f32 / 255.0, 0x09 as f32 / 255.0];
-const GREEN: [f32; 3] = [0x34 as f32 / 255.0, 0xE0 as f32 / 255.0, 0x80 as f32 / 255.0];
-const GREY: [f32; 3] = [0x70 as f32 / 255.0, 0x78 as f32 / 255.0, 0x80 as f32 / 255.0];
-const SURFACE_TOP: [f32; 3] = [0x3D as f32 / 255.0, 0x42 as f32 / 255.0, 0x48 as f32 / 255.0];
-const SURFACE_BOTTOM: [f32; 3] = [0x2F as f32 / 255.0, 0x33 as f32 / 255.0, 0x38 as f32 / 255.0];
+const BACKDROP: [f32; 3] = [
+    0x06 as f32 / 255.0,
+    0x0B as f32 / 255.0,
+    0x09 as f32 / 255.0,
+];
+const GREEN: [f32; 3] = [
+    0x34 as f32 / 255.0,
+    0xE0 as f32 / 255.0,
+    0x80 as f32 / 255.0,
+];
+const GREY: [f32; 3] = [
+    0x70 as f32 / 255.0,
+    0x78 as f32 / 255.0,
+    0x80 as f32 / 255.0,
+];
+const SURFACE_TOP: [f32; 3] = [
+    0x3D as f32 / 255.0,
+    0x42 as f32 / 255.0,
+    0x48 as f32 / 255.0,
+];
+const SURFACE_BOTTOM: [f32; 3] = [
+    0x2F as f32 / 255.0,
+    0x33 as f32 / 255.0,
+    0x38 as f32 / 255.0,
+];
 
 /// Backdrop integer channels for fast interior shading.
 const BACKDROP_R: u32 = 0x06;
@@ -40,10 +60,22 @@ const SPAN: usize = 16;
 
 /// 4x4 Bayer matrix normalized to `[-0.5/255, +0.5/255]` for branchless dithering.
 const BAYER: [f32; 16] = [
-    -0.46875 / 255.0,  0.03125 / 255.0, -0.34375 / 255.0,  0.15625 / 255.0,
-     0.28125 / 255.0, -0.21875 / 255.0,  0.40625 / 255.0, -0.09375 / 255.0,
-    -0.28125 / 255.0,  0.21875 / 255.0, -0.40625 / 255.0,  0.09375 / 255.0,
-     0.46875 / 255.0, -0.03125 / 255.0,  0.34375 / 255.0, -0.15625 / 255.0,
+    -0.46875 / 255.0,
+    0.03125 / 255.0,
+    -0.34375 / 255.0,
+    0.15625 / 255.0,
+    0.28125 / 255.0,
+    -0.21875 / 255.0,
+    0.40625 / 255.0,
+    -0.09375 / 255.0,
+    -0.28125 / 255.0,
+    0.21875 / 255.0,
+    -0.40625 / 255.0,
+    0.09375 / 255.0,
+    0.46875 / 255.0,
+    -0.03125 / 255.0,
+    0.34375 / 255.0,
+    -0.15625 / 255.0,
 ];
 
 pub struct Renderer {
@@ -189,16 +221,16 @@ impl BgrLevel {
         let p01 = self.pixel_u32(r1 + x0);
         let p11 = self.pixel_u32(r1 + x1);
 
-        let rb0 = ((p00 & 0x00FF_00FF) * ifx + (p10 & 0x00FF_00FF) * fx + 0x0080_0080) >> 8
-            & 0x00FF_00FF;
-        let rb1 = ((p01 & 0x00FF_00FF) * ifx + (p11 & 0x00FF_00FF) * fx + 0x0080_0080) >> 8
-            & 0x00FF_00FF;
+        let rb0 =
+            ((p00 & 0x00FF_00FF) * ifx + (p10 & 0x00FF_00FF) * fx + 0x0080_0080) >> 8 & 0x00FF_00FF;
+        let rb1 =
+            ((p01 & 0x00FF_00FF) * ifx + (p11 & 0x00FF_00FF) * fx + 0x0080_0080) >> 8 & 0x00FF_00FF;
         let rb = (rb0 * ify + rb1 * fy + 0x0080_0080) >> 8 & 0x00FF_00FF;
 
-        let g0 = ((p00 & 0x0000_FF00) * ifx + (p10 & 0x0000_FF00) * fx + 0x0000_8000) >> 8
-            & 0x0000_FF00;
-        let g1 = ((p01 & 0x0000_FF00) * ifx + (p11 & 0x0000_FF00) * fx + 0x0000_8000) >> 8
-            & 0x0000_FF00;
+        let g0 =
+            ((p00 & 0x0000_FF00) * ifx + (p10 & 0x0000_FF00) * fx + 0x0000_8000) >> 8 & 0x0000_FF00;
+        let g1 =
+            ((p01 & 0x0000_FF00) * ifx + (p11 & 0x0000_FF00) * fx + 0x0000_8000) >> 8 & 0x0000_FF00;
         let g = (g0 * ify + g1 * fy + 0x0000_8000) >> 8 & 0x0000_FF00;
 
         0xFF00_0000 | rb | g
@@ -714,10 +746,11 @@ fn render_slice(
 
     // 4. Titles
     for title in &frame.titles {
-        if title.y1 > sy0 && title.y0 < sy1 {
-            if let Some(tex) = windows.get(title.index).and_then(|w| w.title.as_ref()) {
-                render_title(pixels, width, sy0, sy1, title, tex);
-            }
+        if title.y1 > sy0
+            && title.y0 < sy1
+            && let Some(tex) = windows.get(title.index).and_then(|w| w.title.as_ref())
+        {
+            render_title(pixels, width, sy0, sy1, title, tex);
         }
     }
 }
@@ -776,7 +809,7 @@ fn render_dot(pixels: &mut [u32], width: usize, sy0: usize, sy1: usize, dot: &Pr
             let dy = (y as f32 + 0.5) - dot.cy;
             let dy2 = dy * dy;
             let row = &mut pixels[(y - sy0) * width..];
-            for x in dot.x0..dot.x1 {
+            for (x, dst) in row.iter_mut().enumerate().take(dot.x1).skip(dot.x0) {
                 let dx = (x as f32 + 0.5) - dot.cx;
                 let d2 = dx * dx + dy2;
                 if d2 > max_d2 {
@@ -788,7 +821,7 @@ fn render_dot(pixels: &mut [u32], width: usize, sy0: usize, sy1: usize, dot: &Pr
                     continue;
                 }
                 let src = [GREY[0] * a, GREY[1] * a, GREY[2] * a, a];
-                row[x] = blend_over(src, row[x]);
+                *dst = blend_over(src, *dst);
             }
         }
         return;
@@ -801,7 +834,7 @@ fn render_dot(pixels: &mut [u32], width: usize, sy0: usize, sy1: usize, dot: &Pr
         let dy = (y as f32 + 0.5) - dot.cy;
         let dy2 = dy * dy;
         let row = &mut pixels[(y - sy0) * width..];
-        for x in dot.x0..dot.x1 {
+        for (x, dst) in row.iter_mut().enumerate().take(dot.x1).skip(dot.x0) {
             let dx = (x as f32 + 0.5) - dot.cx;
             let d2 = dx * dx + dy2;
             if d2 > max_d2 {
@@ -841,7 +874,7 @@ fn render_dot(pixels: &mut [u32], width: usize, sy0: usize, sy1: usize, dot: &Pr
                 (color[3] + below[3] * inv_a) * op,
             ];
             if out[3] > 0.0 {
-                row[x] = blend_over(out, row[x]);
+                *dst = blend_over(out, *dst);
             }
         }
     }
@@ -865,10 +898,8 @@ fn render_card(
         && card.picture_mix >= 0.999
         && card.inner_w > 0.0
         && card.inner_h > 0.0;
-    let fast_surface = card.picture_mix <= 0.001
-        && icon.is_none()
-        && card.inner_w > 0.0
-        && card.inner_h > 0.0;
+    let fast_surface =
+        card.picture_mix <= 0.001 && icon.is_none() && card.inner_w > 0.0 && card.inner_h > 0.0;
 
     let inv = card.inv;
     let shade_i = (card.shade.clamp(0.0, 1.0) * 256.0 + 0.5) as u32;
@@ -1137,10 +1168,9 @@ fn render_card_interior(
             } else {
                 let d = *dst;
                 let inv_a = 256 - op_i;
-                let out_rb = (rb * op_i + (d & 0x00FF_00FF) * inv_a + 0x0080_0080) >> 8
-                    & 0x00FF_00FF;
-                let out_g = (g * op_i + (d & 0x0000_FF00) * inv_a + 0x0000_8000) >> 8
-                    & 0x0000_FF00;
+                let out_rb =
+                    (rb * op_i + (d & 0x00FF_00FF) * inv_a + 0x0080_0080) >> 8 & 0x00FF_00FF;
+                let out_g = (g * op_i + (d & 0x0000_FF00) * inv_a + 0x0000_8000) >> 8 & 0x0000_FF00;
                 let out_a = ((255 * op_i + (d >> 24) * inv_a + 128) >> 8).min(255);
                 *dst = (out_a << 24) | out_rb | out_g;
             }
@@ -1186,7 +1216,8 @@ fn render_surface_interior(
         let h0 = ((v_row + dv_dx * px0) / (q_row + dq_dx * px0) * inv_2hh + 0.5).clamp(0.0, 1.0);
         let step_h = if end - x > 1 {
             let px1 = (end - 1) as f32 + 0.5;
-            let h1 = ((v_row + dv_dx * px1) / (q_row + dq_dx * px1) * inv_2hh + 0.5).clamp(0.0, 1.0);
+            let h1 =
+                ((v_row + dv_dx * px1) / (q_row + dq_dx * px1) * inv_2hh + 0.5).clamp(0.0, 1.0);
             (h1 - h0) / (end - 1 - x) as f32
         } else {
             0.0
@@ -1204,8 +1235,10 @@ fn render_surface_interior(
                 let inv_a = 256 - op_i;
                 let rb = (r << 16) | b;
                 let g8 = g << 8;
-                let out_rb = (rb * op_i + (d & 0x00FF_00FF) * inv_a + 0x0080_0080) >> 8 & 0x00FF_00FF;
-                let out_g = (g8 * op_i + (d & 0x0000_FF00) * inv_a + 0x0000_8000) >> 8 & 0x0000_FF00;
+                let out_rb =
+                    (rb * op_i + (d & 0x00FF_00FF) * inv_a + 0x0080_0080) >> 8 & 0x00FF_00FF;
+                let out_g =
+                    (g8 * op_i + (d & 0x0000_FF00) * inv_a + 0x0000_8000) >> 8 & 0x0000_FF00;
                 let out_a = ((255 * op_i + (d >> 24) * inv_a + 128) >> 8).min(255);
                 *dst = (out_a << 24) | out_rb | out_g;
             }
@@ -1274,10 +1307,7 @@ fn card_pixel(
             let fade = (1.0 - away / 44.0).clamp(0.0, 1.0);
             if fade > 0.0 {
                 let halo = 0.42 * card.glow * fade * fade * (-away / 13.0).exp();
-                a = over_rgba(
-                    [GREEN[0] * halo, GREEN[1] * halo, GREEN[2] * halo, halo],
-                    a,
-                );
+                a = over_rgba([GREEN[0] * halo, GREEN[1] * halo, GREEN[2] * halo, halo], a);
             }
             if edge <= thickness + edge_band {
                 let rx = (inv[0][0] - inv[2][0] * at_x) * inv_q;
@@ -1339,8 +1369,8 @@ fn card_pixel(
                 let ie_y = at_y.abs() - card.half_icon.1;
                 let ip_x = rx.hypot(bx).max(1e-6);
                 let ip_y = ry.hypot(by).max(1e-6);
-                let mask = (0.5 - ie_x / ip_x).clamp(0.0, 1.0)
-                    * (0.5 - ie_y / ip_y).clamp(0.0, 1.0);
+                let mask =
+                    (0.5 - ie_x / ip_x).clamp(0.0, 1.0) * (0.5 - ie_y / ip_y).clamp(0.0, 1.0);
                 if mask > 0.0 {
                     let u = at_x / card.half_icon.0 * 0.5 + 0.5;
                     let v = at_y / card.half_icon.1 * 0.5 + 0.5;
@@ -1411,10 +1441,7 @@ fn card_pixel(
             let fade = (1.0 - away / 44.0).clamp(0.0, 1.0);
             if fade > 0.0 {
                 let halo = 0.42 * card.glow * fade * fade * (-away / 13.0).exp();
-                a = over_rgba(
-                    [GREEN[0] * halo, GREEN[1] * halo, GREEN[2] * halo, halo],
-                    a,
-                );
+                a = over_rgba([GREEN[0] * halo, GREEN[1] * halo, GREEN[2] * halo, halo], a);
             }
             let border = card.glow * coverage(edge - thickness, pixel);
             if border > 0.0 {
@@ -1461,12 +1488,12 @@ fn render_title(
     for y in y0..y1 {
         let v = (y as f32 + 0.5 - title.cy) * title.inv_h + 0.5;
         let row = &mut pixels[(y - sy0) * width..];
-        for x in title.x0..title.x1 {
+        for (x, dst) in row.iter_mut().enumerate().take(title.x1).skip(title.x0) {
             let u = (x as f32 + 0.5 - title.cx) * title.inv_w + 0.5;
             let c = tex.sample_rgba(u, v);
             let out = [c[0] * op, c[1] * op, c[2] * op, c[3] * op];
             if out[3] > 0.0 {
-                row[x] = blend_over(out, row[x]);
+                *dst = blend_over(out, *dst);
             }
         }
     }
@@ -1519,7 +1546,7 @@ fn erf_approx(x: f32) -> f32 {
 
 #[inline(always)]
 fn blurred(ax: f32, ay: f32, hw: f32, hh: f32, sigma: f32) -> f32 {
-    let inv = 1.0 / (sigma * 1.41421);
+    let inv = 1.0 / (sigma * std::f32::consts::SQRT_2);
     let sx = erf_approx((hw - ax) * inv) + erf_approx((hw + ax) * inv);
     let sy = erf_approx((hh - ay) * inv) + erf_approx((hh + ay) * inv);
     sx * sy * 0.25
