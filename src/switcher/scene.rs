@@ -22,20 +22,12 @@ const LONGEST_STEP: f32 = 0.05;
 /// The spring is computed in pieces of this length, so that slow and fast
 /// screens show the same motion.
 const PIECE: f32 = 0.004;
-/// The spring between the finger and the deck. It is 95% there after 68 ms.
-const STIFFNESS: f32 = 70.0;
-/// The same after the lift, when there is no finger to follow.
-const CALM: f32 = 40.0;
-/// After this time without movement, the nearest card is pulled to the middle.
-const REST_AFTER: f32 = 0.08;
-/// How quickly the pull grows, and how quickly the finger takes over again.
-const PULL: f32 = 16.0;
-const RELEASE: f32 = 30.0;
-/// A finger that trembles by less than this many cards counts as resting.
-const TREMBLE: f64 = 0.02;
-/// How far a card that is alone can be pulled, in cards. There is no other window
-/// to go to, so it comes back when the finger rests.
-const ALONE: f64 = 0.2;
+/// The spring that moves the deck to the chosen card. It is 95% there after 180 ms.
+const STIFFNESS: f64 = 26.0;
+/// How far the finger goes from the chosen card before the next one is chosen, in
+/// cards. The deck stands still until then. More than half a card means that a
+/// finger that trembles cannot go back and forth between two cards.
+const HOLD: f64 = 0.6;
 
 /// How far past the seam a card goes before it changes sides. Two windows need
 /// this, because the other card rests exactly on the seam.
@@ -160,11 +152,8 @@ pub struct Scene {
 
     /// Where the finger is, in cards.
     finger: f64,
-    /// Where the finger was when it last moved more than a tremble.
-    anchor: f64,
-    resting: f32,
-    /// How much of the way from the finger to the nearest card is taken.
-    pull: f32,
+    /// The number of the chosen card.
+    target: i64,
     /// Where the deck is, in cards, and its speed in cards per second.
     position: f64,
     speed: f64,
@@ -222,9 +211,7 @@ impl Scene {
             front: front.filter(|_| from_front),
             animate,
             finger: 0.0,
-            anchor: 0.0,
-            resting: REST_AFTER,
-            pull: 1.0,
+            target: 0,
             position: 0.0,
             speed: 0.0,
             started: false,
@@ -236,18 +223,16 @@ impl Scene {
         }
     }
 
-    /// Moves the deck by a number of cards. Positive goes to the next window.
+    /// Moves the finger by a number of cards. Positive goes to the next window.
     pub fn drag(&mut self, cards: f32) {
-        if self.leaving.is_some() {
+        // A card that is alone stays, because there is no other window to go to.
+        if self.leaving.is_some() || self.slots.len() == 1 {
             return;
         }
         self.finger += f64::from(cards);
-        if self.slots.len() == 1 {
-            self.finger = self.finger.clamp(-ALONE, ALONE);
-        }
-        if (self.finger - self.anchor).abs() > TREMBLE {
-            self.anchor = self.finger;
-            self.resting = 0.0;
+        let away = self.finger - self.target as f64;
+        if away.abs() > HOLD {
+            self.target += ((away.abs() - HOLD).ceil() * away.signum()) as i64;
         }
         if !self.animate {
             self.jump();
@@ -266,7 +251,7 @@ impl Scene {
 
     /// The chosen window.
     pub fn chosen(&self) -> usize {
-        self.index(self.finger.round() as i64)
+        self.index(self.target)
     }
 
     /// The finger lifted. The chosen card grows into its window.
@@ -279,8 +264,7 @@ impl Scene {
         // The card goes to the middle from the side where it is now, even if the
         // finger went around the deck to reach it.
         if let Some(slot) = self.slots.get(self.hero) {
-            self.finger = slot.number as f64;
-            self.resting = REST_AFTER;
+            self.target = slot.number;
         }
     }
 
@@ -289,7 +273,6 @@ impl Scene {
         if self.leaving.is_none() {
             self.hero = 0;
             self.leaving = Some((Leave::Cancel, 0.0));
-            self.resting = REST_AFTER;
         }
     }
 
@@ -321,14 +304,13 @@ impl Scene {
             *age += seconds;
         }
         self.ripples.retain(|age| *age < RIPPLE_LIFE);
-        let chosen = self.finger.round() as i64;
-        if chosen != self.last_chosen && self.leaving.is_none() {
+        if self.target != self.last_chosen && self.leaving.is_none() {
             if self.ripples.len() == RIPPLES {
                 self.ripples.remove(0);
             }
             self.ripples.push(0.0);
         }
-        self.last_chosen = chosen;
+        self.last_chosen = self.target;
         if let Some((leave, time)) = &mut self.leaving {
             *time = (*time + seconds).min(length(*leave));
         }
@@ -341,9 +323,7 @@ impl Scene {
         }
         self.leaving.is_some()
             || self.opened < OPEN
-            || self.resting < REST_AFTER
-            || self.pull < 1.0
-            || self.position != self.finger.round()
+            || self.position != self.target as f64
             || !self.ripples.is_empty()
             || self
                 .slots
@@ -384,46 +364,27 @@ impl Scene {
 
     /// Goes to the chosen card at once.
     fn jump(&mut self) {
-        self.position = self.finger.round();
-        self.last_chosen = self.position as i64;
+        self.position = self.target as f64;
+        self.last_chosen = self.target;
         self.speed = 0.0;
-        self.pull = 1.0;
-        self.resting = REST_AFTER;
         self.change_sides();
         for slot in &mut self.slots {
             slot.reveal = 1.0;
         }
     }
 
-    /// Moves the deck towards the finger, or to the nearest card if it rests.
+    /// Moves the deck towards the chosen card.
     fn follow(&mut self, seconds: f32) {
-        self.resting += seconds;
-        if self.resting >= REST_AFTER {
-            self.pull = 1.0 - (1.0 - self.pull) * (-seconds * PULL).exp();
-            if self.pull > 0.999 {
-                self.pull = 1.0;
-            }
-        } else {
-            self.pull *= (-seconds * RELEASE).exp();
-        }
-        let nearest = self.finger.round();
-        let target = self.finger + (nearest - self.finger) * f64::from(self.pull);
-
         // The exact motion of a critically damped spring, stable for any step.
-        let stiffness = match self.leaving {
-            Some(_) => CALM,
-            None => STIFFNESS,
-        };
-        let (stiffness, seconds) = (f64::from(stiffness), f64::from(seconds));
+        let (target, seconds) = (self.target as f64, f64::from(seconds));
         let away = self.position - target;
-        let push = self.speed + stiffness * away;
-        let decay = (-stiffness * seconds).exp();
+        let push = self.speed + STIFFNESS * away;
+        let decay = (-STIFFNESS * seconds).exp();
         self.position = target + (away + push * seconds) * decay;
-        self.speed = (self.speed - stiffness * push * seconds) * decay;
+        self.speed = (self.speed - STIFFNESS * push * seconds) * decay;
 
-        let close = (self.position - nearest).abs() < 0.0005 && self.speed.abs() < 0.02;
-        if self.pull == 1.0 && close {
-            self.position = nearest;
+        if (self.position - target).abs() < 0.0005 && self.speed.abs() < 0.02 {
+            self.position = target;
             self.speed = 0.0;
         }
     }
@@ -927,18 +888,32 @@ mod tests {
     }
 
     #[test]
-    fn a_card_that_is_alone_comes_back() {
+    fn a_card_that_is_alone_stays() {
         let mut alone = scene(1);
         run(&mut alone, 0.5);
-        for _ in 0..50 {
-            alone.drag(0.1);
-            alone.step(0.008);
-            let cards = alone.frame().cards;
-            assert_eq!(cards.len(), 1);
-            assert!(cards[0].opacity > 0.9, "{}", cards[0].opacity);
+        alone.drag(3.0);
+        assert!(!alone.is_moving());
+        assert_eq!(alone.frame().cards.len(), 1);
+    }
+
+    #[test]
+    fn a_small_movement_does_not_move_the_deck() {
+        // The finger goes 4 cards on, stops everywhere on the way and trembles.
+        let mut scene = scene(7);
+        for _ in 0..80 {
+            scene.drag(0.05);
+            run(&mut scene, 0.6);
+            let mut moves = 0;
+            for tremble in [0.09, -0.18, 0.18, -0.18, 0.18, -0.09] {
+                let before = scene.target;
+                scene.drag(tremble);
+                moves += usize::from(scene.target != before);
+                run(&mut scene, 0.6);
+                assert_eq!(scene.position, scene.target as f64);
+            }
+            assert!(moves <= 1, "{}: {moves}", scene.finger);
         }
-        run(&mut alone, 1.0);
-        assert_eq!(alone.position, 0.0);
+        assert_eq!(scene.chosen(), 4);
     }
 
     #[test]
@@ -994,17 +969,22 @@ mod tests {
     }
 
     #[test]
-    fn the_card_nearest_to_the_finger_is_chosen() {
+    fn the_finger_chooses_a_card_when_it_is_past_the_hold() {
         for (count, drags, expected) in [
             (1, &[3.4][..], 0),
             (2, &[0.4], 0),
-            (2, &[0.6], 1),
+            (2, &[0.7], 1),
             (2, &[2.0], 0),
             (3, &[-1.0], 2),
             (3, &[0.3, 0.3, 0.3], 1),
             (7, &[-0.4], 0),
             (7, &[2.0, -3.0], 6),
-            (7, &[0.5], 1),
+            (7, &[0.59], 0),
+            (7, &[0.61], 1),
+            // Going back takes a little more than the way that was too much.
+            (7, &[0.61, -0.15], 1),
+            (7, &[0.61, -0.25], 0),
+            (7, &[1.7], 2),
         ] {
             let mut scene = scene(count);
             for &cards in drags {
@@ -1035,7 +1015,7 @@ mod tests {
                             scene.step(0.004);
                             let after = scene.frame();
                             let moved = longest_move(&before, &after);
-                            assert!(moved < 60.0, "{count} {direction} {browse} {i}: {moved}");
+                            assert!(moved < 75.0, "{count} {direction} {browse} {i}: {moved}");
                             before = after;
                         }
                         assert!(scene.is_done());
@@ -1061,9 +1041,10 @@ mod tests {
                 };
                 for index in 0..count {
                     let change = opacity(&before, index) - opacity(&after, index);
-                    assert!(change.abs() < 0.12, "{count} {index}: {change}");
+                    assert!(change.abs() < 0.16, "{count} {index}: {change}");
                 }
-                assert!(longest_move(&before, &after) < 20.0);
+                let moved = longest_move(&before, &after);
+                assert!(moved < 40.0, "{count}: {moved}");
                 before = after;
             }
         }
@@ -1103,7 +1084,7 @@ mod tests {
             run(&mut scene, 1.0);
             assert!(!scene.is_moving(), "{drag}");
             assert_eq!(scene.slots[1].picture, 1.0);
-            assert_eq!(scene.position, scene.finger.round());
+            assert_eq!(scene.position, scene.target as f64);
             let cards = scene.frame().cards;
             assert_eq!(cards.last().unwrap().index, scene.chosen());
             // The other one of two windows rests on the seam and stays visible.
@@ -1155,7 +1136,7 @@ mod tests {
         assert_eq!(scene.frame().dim, DIM);
         for _ in 0..9 {
             scene.drag(0.3);
-            assert_eq!(scene.position, scene.finger.round());
+            assert_eq!(scene.position, scene.target as f64);
             scene.step(0.004);
             assert!(!scene.is_moving() && scene.ripples.is_empty());
             assert_eq!(scene.frame().titles.len(), 1);
