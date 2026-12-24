@@ -3,10 +3,9 @@
 //! The libraries are loaded when the first deck needs them. If the program
 //! linked to them, every start would load them, also without the switcher.
 
-use std::ffi::{CStr, c_void};
+use std::ffi::c_void;
 use std::ptr::{null, null_mut};
 use std::sync::OnceLock;
-use std::thread::{self, ScopedJoinHandle};
 
 use windows::Win32::Foundation::{E_FAIL, HMODULE};
 use windows::Win32::Graphics::Direct3D::Fxc::D3DCOMPILE_OPTIMIZATION_LEVEL3;
@@ -56,7 +55,6 @@ type Compile = unsafe extern "system" fn(
     messages: *mut Option<ID3DBlob>,
 ) -> HRESULT;
 
-#[derive(Clone)]
 pub struct Gpu {
     pub device: ID3D11Device,
     pub context: ID3D11DeviceContext,
@@ -69,17 +67,12 @@ impl Gpu {
     /// on the CPU.
     pub fn new() -> Result<Self> {
         saving_adapter()
-            .and_then(|adapter| Self::create(Some(&adapter), D3D_DRIVER_TYPE_UNKNOWN))
-            .or_else(|_| Self::with_driver(D3D_DRIVER_TYPE_HARDWARE))
-            .or_else(|_| Self::with_driver(D3D_DRIVER_TYPE_WARP))
-    }
-
-    pub fn with_driver(driver: D3D_DRIVER_TYPE) -> Result<Self> {
-        Self::create(None, driver)
+            .and_then(|adapter| Self::with(adapter.as_raw(), D3D_DRIVER_TYPE_UNKNOWN))
+            .or_else(|_| Self::with(null_mut(), D3D_DRIVER_TYPE_WARP))
     }
 
     /// An adapter needs the unknown driver type.
-    fn create(adapter: Option<&IDXGIAdapter1>, driver: D3D_DRIVER_TYPE) -> Result<Self> {
+    fn with(adapter: *mut c_void, driver: D3D_DRIVER_TYPE) -> Result<Self> {
         let levels = [D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1];
         let (mut device, mut context) = (None, None);
         unsafe {
@@ -87,7 +80,7 @@ impl Gpu {
             let create: CreateDevice =
                 std::mem::transmute(function(library, s!("D3D11CreateDevice"))?);
             create(
-                adapter.map_or(null_mut(), Interface::as_raw),
+                adapter,
                 driver,
                 HMODULE::default(),
                 D3D11_CREATE_DEVICE_BGRA_SUPPORT,
@@ -171,47 +164,26 @@ pub fn shaders() -> Result<&'static Shaders> {
     if let Some(shaders) = SHADERS.get() {
         return Ok(shaders);
     }
-    let compiled = compile_all()?;
-    Ok(SHADERS.get_or_init(|| compiled))
-}
-
-pub fn compile_all() -> Result<Shaders> {
     // The compiler is large and has no more work after this, so unload it.
     let library = unsafe { Owned::new(load(w!("d3dcompiler_47.dll"))?) };
     let compile: Compile = unsafe { std::mem::transmute(function(*library, s!("D3DCompile"))?) };
-    // One after the other takes longer than making the device, so every shader
-    // has its own thread.
-    thread::scope(|scope| {
-        let start = |entry, version| scope.spawn(move || compile_one(compile, entry, version));
-        // Direct3D 10.1 is enough for these versions.
-        let [backdrop, dot, card, title] = [
-            (c"backdrop_vs", c"backdrop_ps"),
-            (c"dot_vs", c"dot_ps"),
-            (c"card_vs", c"card_ps"),
-            (c"title_vs", c"title_ps"),
-        ]
-        .map(|(vertex, pixel)| (start(vertex, c"vs_4_0"), start(pixel, c"ps_4_0")))
-        .map(|(vertex, pixel)| {
-            Ok::<_, Error>(Code {
-                vertex: finish(vertex)?,
-                pixel: finish(pixel)?,
-            })
-        });
-        Ok(Shaders {
-            backdrop: backdrop?,
-            dot: dot?,
-            card: card?,
-            title: title?,
+    // Direct3D 10.1 is enough for these versions.
+    let code = |vertex, pixel| {
+        Ok::<_, Error>(Code {
+            vertex: compile_one(compile, vertex, s!("vs_4_0"))?,
+            pixel: compile_one(compile, pixel, s!("ps_4_0"))?,
         })
-    })
+    };
+    let compiled = Shaders {
+        backdrop: code(s!("backdrop_vs"), s!("backdrop_ps"))?,
+        dot: code(s!("dot_vs"), s!("dot_ps"))?,
+        card: code(s!("card_vs"), s!("card_ps"))?,
+        title: code(s!("title_vs"), s!("title_ps"))?,
+    };
+    Ok(SHADERS.get_or_init(|| compiled))
 }
 
-/// Waits for a thread. A panic there becomes an error here.
-pub fn finish<T>(work: ScopedJoinHandle<Result<T>>) -> Result<T> {
-    work.join().unwrap_or_else(|_| Err(E_FAIL.into()))
-}
-
-fn compile_one(compile: Compile, entry: &CStr, version: &CStr) -> Result<Vec<u8>> {
+fn compile_one(compile: Compile, entry: PCSTR, version: PCSTR) -> Result<Vec<u8>> {
     let (mut code, mut messages) = (None, None);
     unsafe {
         let result = compile(
@@ -220,8 +192,8 @@ fn compile_one(compile: Compile, entry: &CStr, version: &CStr) -> Result<Vec<u8>
             s!("deck.hlsl"),
             null(),
             null_mut(),
-            PCSTR(entry.as_ptr().cast()),
-            PCSTR(version.as_ptr().cast()),
+            entry,
+            version,
             D3DCOMPILE_OPTIMIZATION_LEVEL3,
             0,
             &mut code,

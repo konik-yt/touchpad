@@ -48,29 +48,22 @@ struct Texture {
     size: (f32, f32),
 }
 
-/// The shaders, and the buffers for their numbers.
 struct Shapes {
-    backdrop: Program,
-    dot: Program,
-    card: Program,
-    title: Program,
+    backdrop: Shape<0>,
+    dot: Shape<2>,
+    card: Shape<6>,
+    title: Shape<2>,
     overlay: ID3D11Buffer,
-    dots: Rows<2>,
-    cards: Rows<6>,
-    titles: Rows<2>,
 }
 
-struct Program {
+/// The shaders of one kind of quad, and a buffer with `N` rows for each quad.
+struct Shape<const N: usize> {
     vertex: ID3D11VertexShader,
     pixel: ID3D11PixelShader,
     /// The backdrop has no numbers of its own.
     layout: Option<ID3D11InputLayout>,
-}
-
-/// A buffer with `N` rows for each quad.
-#[derive(Default)]
-struct Rows<const N: usize> {
-    buffer: Option<ID3D11Buffer>,
+    rows: Option<ID3D11Buffer>,
+    /// How many quads the buffer has room for.
     room: usize,
 }
 
@@ -78,22 +71,14 @@ impl Renderer {
     /// Makes the GPU parts and connects them to `window` with DirectComposition.
     /// Without a window it draws only into memory, for `read`.
     pub fn new(window: Option<HWND>, size: (u32, u32)) -> Result<Self> {
-        // Making the device takes about as long as compiling the shaders.
+        // Making the device takes longer than compiling the shaders.
         let (gpu, shaders) = std::thread::scope(|scope| {
             let shaders = scope.spawn(gpu::shaders);
-            (Gpu::new(), gpu::finish(shaders))
+            (Gpu::new(), shaders.join().expect("the compiler returns"))
         });
-        Self::with_gpu(gpu?, shaders?, window, size)
-    }
-
-    fn with_gpu(
-        gpu: Gpu,
-        shaders: &gpu::Shaders,
-        window: Option<HWND>,
-        size: (u32, u32),
-    ) -> Result<Self> {
+        let gpu = gpu?;
         Ok(Self {
-            shapes: Shapes::new(&gpu, shaders)?,
+            shapes: Shapes::new(&gpu, shaders?)?,
             screen: Screen::new(&gpu, window, size)?,
             windows: Vec::new(),
             gpu,
@@ -136,8 +121,10 @@ impl Renderer {
         picture: &Picture,
         part: impl Fn(&mut Textures) -> &mut Option<Texture>,
     ) -> Result<()> {
+        let count = picture.width as usize * picture.height as usize;
         if let Some(window) = self.windows.get_mut(index)
-            && is_whole(picture)
+            && count > 0
+            && count == picture.pixels.len()
         {
             *part(window) = Some(Texture::new(&self.gpu, picture)?);
         }
@@ -171,16 +158,16 @@ impl Renderer {
             .iter()
             .filter_map(|title| Some((title, windows.get(title.index)?.title.as_ref()?)))
             .collect();
-        shapes.dots.fill(gpu, frame.dots.iter().map(dot_rows))?;
-        let cards = frame.cards.iter().map(|card| {
-            let window = windows.get(card.index);
-            card_rows(card, window, scale)
-        });
-        shapes.cards.fill(gpu, cards)?;
+        shapes.dot.fill(gpu, frame.dots.iter().map(dot_rows))?;
+        let cards = frame
+            .cards
+            .iter()
+            .map(|card| card_rows(card, windows.get(card.index), scale));
+        shapes.card.fill(gpu, cards)?;
         let rows = titles
             .iter()
             .map(|(title, texture)| title_rows(title, texture.size));
-        shapes.titles.fill(gpu, rows)?;
+        shapes.title.fill(gpu, rows)?;
         write(
             gpu,
             &shapes.overlay,
@@ -197,17 +184,11 @@ impl Renderer {
                 MaxDepth: 1.0,
                 ..Default::default()
             }]));
-            if frame.dim > 0.0 {
-                shapes.backdrop.start(context);
-                context.Draw(4, 0);
-            }
-            if !frame.dots.is_empty() {
-                shapes.dot.start(context);
-                shapes.dots.start(context);
-                context.DrawInstanced(4, frame.dots.len() as u32, 0, 0);
-            }
+            shapes.backdrop.start(context);
+            context.Draw(4, 0);
+            shapes.dot.start(context);
+            context.DrawInstanced(4, frame.dots.len() as u32, 0, 0);
             shapes.card.start(context);
-            shapes.cards.start(context);
             for (place, card) in (0..).zip(&frame.cards) {
                 let window = windows.get(card.index);
                 let view = |part: Option<&Texture>| part.map(|texture| texture.view.clone());
@@ -217,7 +198,6 @@ impl Renderer {
                 context.DrawInstanced(4, 1, 0, place);
             }
             shapes.title.start(context);
-            shapes.titles.start(context);
             for (place, (_, texture)) in (0..).zip(&titles) {
                 context.PSSetShaderResources(0, Some(&[Some(texture.view.clone())]));
                 context.DrawInstanced(4, 1, 0, place);
@@ -334,13 +314,10 @@ impl Shapes {
         }
         let overlay = buffer(gpu, size_of::<Row>(), D3D11_BIND_CONSTANT_BUFFER)?;
         let shapes = Self {
-            backdrop: Program::new(gpu, &shaders.backdrop, 0)?,
-            dot: Program::new(gpu, &shaders.dot, 2)?,
-            card: Program::new(gpu, &shaders.card, 6)?,
-            title: Program::new(gpu, &shaders.title, 2)?,
-            dots: Rows::default(),
-            cards: Rows::default(),
-            titles: Rows::default(),
+            backdrop: Shape::new(gpu, &shaders.backdrop)?,
+            dot: Shape::new(gpu, &shaders.dot)?,
+            card: Shape::new(gpu, &shaders.card)?,
+            title: Shape::new(gpu, &shaders.title)?,
             overlay,
         };
         // Nothing else uses this context, so these stay set.
@@ -358,10 +335,9 @@ impl Shapes {
     }
 }
 
-impl Program {
-    /// `rows` is how many inputs the vertex shader has for each quad.
-    fn new(gpu: &Gpu, code: &Code, rows: u32) -> Result<Self> {
-        let inputs: Vec<_> = (0..rows)
+impl<const N: usize> Shape<N> {
+    fn new(gpu: &Gpu, code: &Code) -> Result<Self> {
+        let inputs: Vec<_> = (0..N as u32)
             .map(|row| D3D11_INPUT_ELEMENT_DESC {
                 SemanticName: s!("ROW"),
                 SemanticIndex: row,
@@ -378,7 +354,7 @@ impl Program {
                 .CreateVertexShader(&code.vertex, None, Some(&mut vertex))?;
             gpu.device
                 .CreatePixelShader(&code.pixel, None, Some(&mut pixel))?;
-            if rows > 0 {
+            if N > 0 {
                 gpu.device
                     .CreateInputLayout(&inputs, &code.vertex, Some(&mut layout))?;
             }
@@ -387,39 +363,33 @@ impl Program {
             vertex: made(vertex)?,
             pixel: made(pixel)?,
             layout,
+            rows: None,
+            room: 0,
         })
     }
 
-    fn start(&self, context: &ID3D11DeviceContext) {
-        unsafe {
-            context.IASetInputLayout(self.layout.as_ref());
-            context.VSSetShader(&self.vertex, None);
-            context.PSSetShader(&self.pixel, None);
-        }
-    }
-}
-
-impl<const N: usize> Rows<N> {
     /// Replaces the numbers. The buffer grows when there are more quads than
     /// ever before.
     fn fill(&mut self, gpu: &Gpu, quads: impl ExactSizeIterator<Item = [Row; N]>) -> Result<()> {
         let count = quads.len();
         if count > self.room {
-            let room = count.next_power_of_two().max(16);
-            let size = room * size_of::<[Row; N]>();
-            self.buffer = Some(buffer(gpu, size, D3D11_BIND_VERTEX_BUFFER)?);
-            self.room = room;
+            self.room = count.next_power_of_two().max(16);
+            let size = self.room * size_of::<[Row; N]>();
+            self.rows = Some(buffer(gpu, size, D3D11_BIND_VERTEX_BUFFER)?);
         }
-        match &self.buffer {
-            Some(buffer) if count > 0 => write(gpu, buffer, quads),
-            _ => Ok(()),
+        match &self.rows {
+            Some(rows) => write(gpu, rows, quads),
+            None => Ok(()),
         }
     }
 
     fn start(&self, context: &ID3D11DeviceContext) {
         let stride = size_of::<[Row; N]>() as u32;
         unsafe {
-            context.IASetVertexBuffers(0, 1, Some(&self.buffer), Some(&stride), Some(&0));
+            context.IASetInputLayout(self.layout.as_ref());
+            context.VSSetShader(&self.vertex, None);
+            context.PSSetShader(&self.pixel, None);
+            context.IASetVertexBuffers(0, 1, Some(&self.rows), Some(&stride), Some(&0));
         }
     }
 }
@@ -455,12 +425,6 @@ fn write<T>(gpu: &Gpu, buffer: &ID3D11Buffer, items: impl Iterator<Item = T>) ->
     Ok(())
 }
 
-/// Whether the picture has pixels, and as many as it says.
-fn is_whole(picture: &Picture) -> bool {
-    let count = u64::from(picture.width) * u64::from(picture.height);
-    count > 0 && count == picture.pixels.len() as u64
-}
-
 fn dot_rows(dot: &DotView) -> [Row; 2] {
     [
         [dot.x, dot.y, dot.radius, dot.lit],
@@ -478,42 +442,38 @@ fn title_rows(title: &TitleView, (width, height): (f32, f32)) -> [Row; 2] {
 /// The inputs of `card_vs`, in the same order.
 fn card_rows(card: &CardView, window: Option<&Textures>, scale: f32) -> [Row; 6] {
     let (width, height) = card.size;
-    let numbers = [width, height, card.radius, card.opacity];
-    if !(width > 0.0 && height > 0.0 && numbers.iter().all(|n| n.is_finite())) {
-        // A quad without a size draws nothing.
-        return [[0.0; 4]; 6];
-    }
     let half = (width / 2.0, height / 2.0);
-    let radius = card.radius.clamp(0.0, half.0.min(half.1));
+    let radius = card.radius.min(half.0).min(half.1);
     // The scene may make a card small with its size or with its matrix. Lines and
     // shadows look the same in both cases.
     let (across, down) = stretch(&card.matrix, (0.0, 0.0));
-    let unit = scale / across.max(down).max(0.001);
+    let unit = scale / across.max(down);
 
     // The quad has room for what lies around the card, and for a smooth edge on
     // the side of a turned card that is far away.
-    let around = if card.glow > 0.0 { HALO_REACH } else { 0.0 };
-    let around = around.max(if card.shadow > 0.0 { SHADOW_REACH } else { 0.0 }) * unit;
+    let around = if card.shadow > 0.0 {
+        SHADOW_REACH * unit
+    } else if card.glow > 0.0 {
+        HALO_REACH * unit
+    } else {
+        0.0
+    };
     let corners = [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)];
     let smallest = corners
         .map(|(x, y)| stretch(&card.matrix, (x * half.0, y * half.1)))
         .into_iter()
         .fold((f32::MAX, f32::MAX), |a, b| (a.0.min(b.0), a.1.min(b.1)));
-    let edge = |stretch: f32, half: f32| (2.0 / stretch.max(0.001)).min(half);
+    let edge = |stretch: f32, half: f32| (2.0 / stretch).min(half);
 
     let has_picture = window.is_some_and(|w| w.picture.is_some());
+    let picture = if has_picture { card.picture } else { 0.0 };
     let icon = window.and_then(|w| w.icon.as_ref());
     let icon = icon.map_or((0.0, 0.0), |icon| icon_size(icon.size, card.size));
     let [x, y, _, middle] = card.matrix;
     [
         [x[0], x[1], x[3], radius],
         [y[0], y[1], y[3], unit],
-        [
-            middle[0],
-            middle[1],
-            middle[3],
-            if has_picture { card.picture } else { 0.0 },
-        ],
+        [middle[0], middle[1], middle[3], picture],
         [
             half.0,
             half.1,
