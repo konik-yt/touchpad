@@ -2,7 +2,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 
 use serde_json::{Value, json};
 use windows::Win32::Devices::FunctionDiscovery::*;
-use windows::Win32::Foundation::{HANDLE, PROPERTYKEY, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{PROPERTYKEY, WAIT_OBJECT_0};
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::*;
 use windows::Win32::Storage::EnhancedStorage::PKEY_Devices_AudioDevice_RawProcessingSupported;
@@ -29,10 +29,6 @@ pub fn now() -> i64 {
 
 pub fn com() -> Result<()> {
     Ok(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok()?)
-}
-
-pub fn event() -> Result<HANDLE> {
-    Ok(unsafe { CreateEventW(None, false, false, None) }?)
 }
 
 /// A property of an endpoint. A missing one reads as zero.
@@ -159,7 +155,6 @@ pub fn render(
     sound: &[f32],
     lead: u64,
     shots: Receiver<()>,
-    wake: HANDLE,
     record: bool,
 ) -> Result<Played> {
     com()?;
@@ -171,7 +166,7 @@ pub fn render(
     }
     let (client, channels, _) = open(&device, raw)?;
     let mut mic = record.then(Mic::open);
-    let engine = event()?;
+    let engine = unsafe { CreateEventW(None, false, false, None) }?;
     let (mut starts, mut written, mut readings) = (Vec::new(), Vec::new(), Vec::new());
     let (mut open, mut glitches) = (true, 0u32);
     let (period, buffer, latency);
@@ -191,24 +186,20 @@ pub fn render(
         client.Start()?;
         period = self::period(&client)?;
         loop {
-            let woken = WaitForMultipleObjects(&[engine, wake], false, 2000);
-            if woken.0 > WAIT_OBJECT_0.0 + 1 {
+            if WaitForSingleObject(engine, 2000) != WAIT_OBJECT_0 {
                 return Err("The speakers stopped asking for audio.".into());
             }
             let padding = client.GetCurrentPadding()?;
             // The engine asks for more and finds nothing left: an underrun.
-            glitches += u32::from(woken == WAIT_OBJECT_0 && padding == 0);
+            glitches += u32::from(padding == 0);
             match shots.try_recv() {
                 Ok(()) => starts.push(queued + lead),
                 Err(TryRecvError::Disconnected) => open = false,
                 Err(TryRecvError::Empty) => {}
             }
             let start: Option<u64> = starts.last().copied();
-            // A new sound goes in at once, behind what is already queued. After
-            // that, one period for the engine to take and one spare.
-            let new = starts.len() > written.len();
-            let up_to = if new { buffer } else { 2 * period };
-            let frames = up_to.min(buffer).saturating_sub(padding);
+            // One period for the engine to take and one spare.
+            let frames = (2 * period).min(buffer).saturating_sub(padding);
             if frames > 0 {
                 let data = output.GetBuffer(frames)?.cast::<f32>();
                 let length = frames as usize * usize::from(channels);
@@ -221,7 +212,7 @@ pub fn render(
                 output.ReleaseBuffer(frames, 0)?;
                 queued += u64::from(frames);
             }
-            if new && start.is_some_and(|start| queued > start) {
+            if starts.len() > written.len() && start.is_some_and(|start| queued > start) {
                 written.push(now());
             }
             let (mut position, mut at) = (0, 0);

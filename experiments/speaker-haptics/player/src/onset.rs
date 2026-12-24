@@ -6,8 +6,8 @@ const fn ms(ms: usize) -> usize {
 
 /// How much of the recording before the trigger measures the room noise.
 const NOISE: usize = ms(250);
-/// How long after the trigger the pulse can start.
-const SEARCH: usize = ms(200);
+/// How long after the trigger the pulse can start. Normal mode takes up to 200 ms.
+const SEARCH: usize = ms(300);
 /// How far the match must stand above the best match found in the noise.
 const OVER_NOISE: f64 = 3.0;
 

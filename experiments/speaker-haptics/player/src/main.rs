@@ -5,8 +5,6 @@ use std::thread::{self, sleep};
 use std::time::{Duration, SystemTime};
 
 use serde_json::{Value, json};
-use windows::Win32::Foundation::HANDLE;
-use windows::Win32::System::Threading::SetEvent;
 use windows::Win32::UI::Input::HRAWINPUT;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::w;
@@ -92,9 +90,8 @@ fn play(raw: bool, wav: &str, log: &str, mic_wav: Option<&str>) -> Result<()> {
     let (send, shots) = mpsc::channel();
     send.send(())?;
     drop(send);
-    let wake = audio::event()?;
     let (mut report, times, recording) =
-        audio::render(raw, &sound, lead, shots, wake, mic_wav.is_some())?;
+        audio::render(raw, &sound, lead, shots, mic_wav.is_some())?;
     let first = times.first().ok_or("Nothing was played.")?.1;
     report["first_sample_unix"] = unix(first).into();
     report["mic_first_sample_unix"] = Value::Null;
@@ -113,17 +110,13 @@ fn play(raw: bool, wav: &str, log: &str, mic_wav: Option<&str>) -> Result<()> {
 fn latency(raw: bool, wav: &str, count: u32, path: &str, software: bool) -> Result<()> {
     let sound = read_wav(wav)?;
     let (send, shots) = mpsc::channel();
-    let wake = audio::event()?;
-    let (copy, handle) = (sound.clone(), wake.0 as isize);
-    let render =
-        thread::spawn(move || audio::render(raw, &copy, 0, shots, HANDLE(handle as _), true));
+    let copy = sound.clone();
+    let render = thread::spawn(move || audio::render(raw, &copy, 0, shots, true));
     // For each pulse, when it was asked for and when that finger landed.
     let mut asked: Vec<(i64, Option<i64>)> = Vec::new();
     let mut fire = |at, landed| {
         asked.push((at, landed));
-        let sent = send.send(()).is_ok();
-        let _ = unsafe { SetEvent(wake) };
-        sent
+        send.send(()).is_ok()
     };
     if software {
         // The microphone needs this long to settle.
@@ -139,7 +132,6 @@ fn latency(raw: bool, wav: &str, count: u32, path: &str, software: bool) -> Resu
         listen(count, fire)?;
     }
     drop(send);
-    let _ = unsafe { SetEvent(wake) };
     let (mut report, times, recording) =
         render.join().map_err(|_| "The audio thread crashed.")??;
 
