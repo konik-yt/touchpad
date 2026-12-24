@@ -1,7 +1,5 @@
 //! Shows the open windows as a deck of cards during a slide, and switches to the
 //! chosen one.
-// Remove this line when every part is in place.
-#![allow(dead_code)]
 
 mod demo;
 mod loader;
@@ -88,22 +86,4 @@ pub struct TitleView {
     pub x: f32,
     pub y: f32,
     pub opacity: f32,
-}
-
-/// Sends the slide to the thread of the overlay.
-pub struct Switcher;
-
-impl Switcher {
-    /// Starts the thread. It makes nothing for the GPU yet.
-    pub fn spawn() -> Self {
-        Self
-    }
-    /// A finger landed where a slide could open the deck, so the GPU parts get ready.
-    pub fn prepare(&self) {}
-    pub fn begin(&self) {}
-    /// Moves by a number of cards. Positive goes to the next window.
-    pub fn add(&self, _cards: f32) {}
-    /// The finger lifted, so the chosen window comes to the front.
-    pub fn end(&self) {}
-    pub fn cancel(&self) {}
 }

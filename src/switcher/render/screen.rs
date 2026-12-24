@@ -17,6 +17,7 @@ use windows::Win32::System::Threading::WaitForSingleObject;
 use windows::core::{GUID, HRESULT, Interface, Owned, Result, s, w};
 
 use super::gpu::{Gpu, function, load, made};
+#[cfg(test)]
 use crate::switcher::Picture;
 
 /// A frame of the slowest screens takes 42 ms. After this time something is
@@ -138,6 +139,7 @@ impl Screen {
     }
 
     /// Copies the last frame that was shown.
+    #[cfg(test)]
     pub fn read(&self, gpu: &Gpu) -> Result<Picture> {
         let (width, height) = self.size;
         let frame = match &self.place {

@@ -597,123 +597,38 @@ fn fit_size(width: u32, height: u32, limit: (u32, u32)) -> (u32, u32) {
     }
 }
 
-/// Crops `src` to `crop`, shrinks it into `limit` with an exact area-weighted
-/// box average, and forces every pixel opaque. Returns `None` if every cropped
-/// source pixel is black.
+/// Crops `src` to `crop`, shrinks it into `limit` and makes every pixel opaque.
+/// Returns `None` if every pixel is black, because then nothing was drawn.
 fn crop_and_shrink_opaque(
     src: &[u32],
     stride: u32,
     crop: Crop,
     limit: (u32, u32),
 ) -> Option<Picture> {
-    if limit.0 == 0 || limit.1 == 0 || crop.width == 0 || crop.height == 0 {
+    let (stride, x, y) = (stride as usize, crop.x as usize, crop.y as usize);
+    let (width, height) = (crop.width as usize, crop.height as usize);
+    if x + width > stride || (y + height) * stride > src.len() {
         return None;
     }
-    let stride = stride as usize;
-    let crop_x = crop.x as usize;
-    let crop_y = crop.y as usize;
-    let src_w = crop.width;
-    let src_h = crop.height;
-    let src_w_usize = src_w as usize;
-    let src_h_usize = src_h as usize;
-    if crop_x + src_w_usize > stride || (crop_y + src_h_usize) * stride > src.len() {
-        return None;
-    }
-
-    let (dst_w, dst_h) = fit_size(src_w, src_h, limit);
-    let dst_w_usize = dst_w as usize;
-    let dst_h_usize = dst_h as usize;
-    let mut out = vec![0u32; dst_w_usize * dst_h_usize];
-    let mut any_color = false;
-
-    if dst_w == src_w && dst_h == src_h {
-        for sy in 0..src_h_usize {
-            let row = &src[(crop_y + sy) * stride + crop_x..][..src_w_usize];
-            let dest_row = &mut out[sy * dst_w_usize..][..dst_w_usize];
-            for (dest, &px) in dest_row.iter_mut().zip(row) {
-                let rgb = px & 0x00FF_FFFF;
-                any_color |= rgb != 0;
-                *dest = 0xFF00_0000 | rgb;
-            }
-        }
-    } else {
-        // Separable exact box average: each source pixel has weight dst_w in X
-        // and each destination pixel collects weight src_w, and likewise in Y.
-        let mut h_row = vec![[0u32; 3]; dst_w_usize];
-        let mut v_row = vec![[0u64; 3]; dst_w_usize];
-        let inv_total = 1.0 / (f64::from(src_w) * f64::from(src_h));
-        let mut dy = 0usize;
-        let mut v_need = src_h;
-
-        for sy in 0..src_h_usize {
-            let row = &src[(crop_y + sy) * stride + crop_x..][..src_w_usize];
-            let mut dx = 0usize;
-            let mut h_need = src_w;
-            let (mut hr, mut hg, mut hb) = (0u32, 0u32, 0u32);
-            for &px in row {
-                let pr = (px >> 16) & 0xFF;
-                let pg = (px >> 8) & 0xFF;
-                let pb = px & 0xFF;
-                if dst_w < h_need {
-                    hr += pr * dst_w;
-                    hg += pg * dst_w;
-                    hb += pb * dst_w;
-                    h_need -= dst_w;
-                } else {
-                    hr += pr * h_need;
-                    hg += pg * h_need;
-                    hb += pb * h_need;
-                    h_row[dx] = [hr, hg, hb];
-                    dx += 1;
-                    let left = dst_w - h_need;
-                    hr = pr * left;
-                    hg = pg * left;
-                    hb = pb * left;
-                    h_need = src_w - left;
-                }
-            }
-
-            if dst_h < v_need {
-                let weight = u64::from(dst_h);
-                for (acc, &[r, g, b]) in v_row.iter_mut().zip(&h_row) {
-                    acc[0] += u64::from(r) * weight;
-                    acc[1] += u64::from(g) * weight;
-                    acc[2] += u64::from(b) * weight;
-                }
-                v_need -= dst_h;
-            } else {
-                let w1 = u64::from(v_need);
-                let left = dst_h - v_need;
-                let w2 = u64::from(left);
-                let out_row = &mut out[dy * dst_w_usize..][..dst_w_usize];
-                for ((dest, acc), &[r, g, b]) in out_row.iter_mut().zip(&mut v_row).zip(&h_row) {
-                    let r = u64::from(r);
-                    let g = u64::from(g);
-                    let b = u64::from(b);
-                    let sr = acc[0] + r * w1;
-                    let sg = acc[1] + g * w1;
-                    let sb = acc[2] + b * w1;
-                    any_color |= (sr | sg | sb) != 0;
-                    let rr = ((sr as f64) * inv_total + 0.5) as u32;
-                    let gg = ((sg as f64) * inv_total + 0.5) as u32;
-                    let bb = ((sb as f64) * inv_total + 0.5) as u32;
-                    *dest = 0xFF00_0000 | (rr.min(255) << 16) | (gg.min(255) << 8) | bb.min(255);
-                    *acc = [r * w2, g * w2, b * w2];
-                }
-                dy += 1;
-                v_need = src_h - left;
-            }
+    let mut pixels = Vec::with_capacity(width * height);
+    let mut any_color = 0;
+    for row in src.chunks_exact(stride).skip(y).take(height) {
+        for &pixel in &row[x..x + width] {
+            any_color |= pixel & 0x00FF_FFFF;
+            pixels.push(pixel | 0xFF00_0000);
         }
     }
-
-    if !any_color {
+    if any_color == 0 {
         return None;
     }
-    Some(Picture {
-        width: dst_w,
-        height: dst_h,
-        pixels: out,
-    })
+    if crop.width <= limit.0 && crop.height <= limit.1 {
+        return Some(Picture {
+            width: crop.width,
+            height: crop.height,
+            pixels,
+        });
+    }
+    shrink_premultiplied(&pixels, crop.width, crop.height, limit)
 }
 
 /// Which source supplied an icon.

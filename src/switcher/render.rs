@@ -226,7 +226,8 @@ impl Renderer {
         self.screen.show(&self.gpu)
     }
 
-    /// The last frame, for tests and pictures of the demo.
+    /// The last frame.
+    #[cfg(test)]
     pub fn read(&self) -> Result<Picture> {
         self.screen.read(&self.gpu)
     }
