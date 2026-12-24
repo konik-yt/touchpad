@@ -137,7 +137,7 @@ impl Actions {
                 steps: Steps::new(STEP_MM / f64::from(keys::NOTCH)),
             },
             Action::Zoom => Kind::Zoom { steps },
-            Action::Off => return,
+            Action::Windows | Action::Off => return,
         };
         self.slide = Some(Slide {
             kind,

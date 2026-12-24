@@ -709,7 +709,11 @@ impl View {
                 all.push((Id::TapKeys, rect(440.0, 464.0, 256.0, 38.0)));
             }
         } else {
-            for (i, action) in Action::ALL.into_iter().enumerate() {
+            for (i, action) in Action::ALL
+                .into_iter()
+                .filter(|&a| a != Action::Windows)
+                .enumerate()
+            {
                 all.push((Id::Action(action), tile_place(i)));
             }
             let action = self.edge().action;
@@ -1421,6 +1425,7 @@ fn action_name(action: Action) -> &'static str {
         Action::Scroll => "Scroll",
         Action::Zoom => "Zoom",
         Action::Shortcuts => "Shortcuts",
+        Action::Windows => "Windows",
         Action::Off => "Off",
     }
 }
@@ -1434,6 +1439,7 @@ fn action_icon(action: Action) -> Icon {
         Action::Scroll => icons::SCROLL,
         Action::Zoom => icons::ZOOM,
         Action::Shortcuts => icons::KEYS,
+        Action::Windows => icons::KEYS,
         Action::Off => icons::OFF,
     }
 }
@@ -1466,6 +1472,7 @@ fn result(edge: Edge, action: Action) -> &'static str {
         Action::Scroll if edge.is_level() => "Scroll right",
         Action::Scroll => "Scroll up",
         Action::Zoom => "Zoom in",
+        Action::Windows => "Next window",
         Action::Shortcuts | Action::Off => "",
     }
 }
@@ -1481,6 +1488,7 @@ fn hint(edge: Edge, settings: &EdgeSettings) -> String {
         Action::Scroll if edge.is_level() => "to scroll right",
         Action::Scroll => "to scroll up",
         Action::Zoom => "to zoom in",
+        Action::Windows => "for next window",
         Action::Shortcuts => return "Presses your keys".to_string(),
         Action::Off => return "Does nothing".to_string(),
     };
