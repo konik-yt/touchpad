@@ -20,6 +20,7 @@ mod record;
 mod settings;
 mod shortcut;
 mod startup;
+mod switcher;
 mod tap;
 mod theme;
 mod touchpad;
