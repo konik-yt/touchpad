@@ -13,7 +13,7 @@ Slide one finger along an edge of your laptop's touchpad to change the volume, t
 | Bottom | Position in the video that is playing. Right goes forward, and the full edge covers the whole video. |
 | Top | Off. You can choose an action for it in Settings. |
 
-Each of the four edges can also scroll, zoom, change the track, press your own keyboard shortcuts, or do nothing. Taps do nothing until you choose an action for them, so they click as before.
+Each of the four edges can also scroll, zoom, change the track, press your own keyboard shortcuts, switch windows, or do nothing. Taps do nothing until you choose an action for them, so they click as before.
 
 ## Install
 
@@ -47,6 +47,15 @@ A slide along the full edge covers the whole video, so a long video moves fast. 
 - The speed stays the same up to 8 mm past the strip. Beyond that it halves for every 7 mm, down to 1/32.
 - Move back towards the edge to go faster again. The video moves only when the finger moves along the edge.
 
+### Switching windows
+
+Choose Windows for an edge in settings to switch between open windows.
+
+- Slide along the edge to move through the deck of open windows, in the order of Alt+Tab.
+- Lift the finger to bring the chosen window to the front.
+- A second finger or a held mouse button cancels, and so does pausing the app. The window in front then stays there.
+- Minimized windows show their program icon in the deck and open again if you choose them.
+
 ### Taps
 
 Choose an edge in settings and open Tap, or click a corner. A tap can mute, play or pause, go to the next or previous track, or press a keyboard shortcut.
@@ -54,6 +63,7 @@ Choose an edge in settings and open Tap, or click a corner. A tap can mute, play
 - A tap is one finger that lifts within a quarter of a second and moves less than 2 mm, without pressing the pad down.
 - A tap within 12 mm of an edge belongs to that edge. A tap within 12 mm of two edges belongs to that corner. The width of the strip for slides does not matter.
 - A tap with an action does not click. A tap without one clicks as before, and pressing the pad down always clicks.
+- A tap within half a second after a key press, or while you press a key, does not run its action. It clicks as before, because it may be a palm or thumb that brushes the pad while you type.
 - Taps are left alone while the app is paused, in a program where gestures are off, and while you hold a mouse button down.
 
 ### Settings for one program
@@ -72,7 +82,8 @@ In the file, each program is an entry under `[[apps]]`. An old `disabled_apps` l
 - Gestures may not work while a program that runs as administrator is in front.
 - A tap within 12 mm of an edge or corner that has a tap action no longer clicks. A click from a separate mouse at the same moment as such a tap can be lost too.
 - Right after another touch, a tap runs its action even while you hold a mouse button down.
-- A palm or thumb that brushes an edge while you type could count as a tap. Taps have not been tested with real typing.
+- A palm or thumb that brushes an edge more than half a second after the last key could still count as a tap. Taps have not been tested with real typing.
+- Holding a key down, such as Ctrl, counts as typing while the key repeats, so a tap does not run its action then.
 - Under 1 mm from an edge, Windows ignores most taps itself. A tap action still works there.
 - Store apps share `ApplicationFrameHost.exe`, so they count as one program.
 - A video in a player that does not share its length with Windows moves with the arrow keys instead, and distance from the edge does not slow it down.
@@ -84,7 +95,7 @@ The app has been tested on one laptop, a Lenovo 83F5. If it does not work on you
 
 ## Privacy
 
-The app makes no network connections and collects nothing.
+The app makes no network connections and collects nothing. It notices that a key was pressed, so it can ignore palms while you type, but it never reads which key.
 
 ## Remove
 

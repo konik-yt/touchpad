@@ -79,7 +79,8 @@ unsafe extern "system" fn collect(window: HWND, list: LPARAM) -> BOOL {
     true.into()
 }
 
-fn owner(window: HWND) -> Option<Program> {
+/// The program that owns a window.
+pub fn owner(window: HWND) -> Option<Program> {
     let mut path = [0u16; 1024];
     let mut length = path.len() as u32;
     unsafe {
