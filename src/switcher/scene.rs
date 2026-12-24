@@ -908,6 +908,25 @@ mod tests {
     }
 
     #[test]
+    fn the_chosen_card_has_its_title_and_green_dots() {
+        let mut scene = scene(5);
+        run(&mut scene, 0.5);
+        scene.drag(1.0);
+        run(&mut scene, 1.0);
+        let frame = scene.frame();
+        let titles: Vec<_> = frame.titles.iter().map(|title| title.index).collect();
+        assert_eq!(titles, [1]);
+        let lit = frame.dots.iter().filter(|dot| dot.lit > 0.5).count();
+        assert!(lit > 0 && lit < frame.dots.len() / 2, "{lit}");
+        assert!(
+            frame
+                .dots
+                .iter()
+                .all(|dot| dot.x.is_finite() && dot.y.is_finite())
+        );
+    }
+
+    #[test]
     fn a_card_that_is_alone_comes_back() {
         let mut alone = scene(1);
         run(&mut alone, 0.5);
