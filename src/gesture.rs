@@ -110,6 +110,13 @@ impl Recognizer {
         self.strips = strips;
     }
 
+    /// Stops a slide in progress and ignores the touch until every finger lifts.
+    pub fn cancel(&mut self) {
+        if matches!(self.state, State::Sliding { .. }) {
+            self.state = State::Ignored;
+        }
+    }
+
     /// Takes every finger currently on the pad. A blocked touch stays normal
     /// until every finger lifts.
     pub fn update(&mut self, contacts: &[Contact], blocked: bool) -> Option<Event> {
@@ -482,5 +489,26 @@ mod tests {
         });
         r.update(&[at(2.0, 70.0)], false);
         assert_eq!(r.pending_edges(), [None, Some(Edge::Left)]);
+    }
+
+    #[test]
+    fn cancel_ignores_the_rest_of_the_slide() {
+        let mut r = Recognizer::new(W, H, STRIPS);
+        r.update(&[at(2.0, 50.0)], false);
+        assert_eq!(
+            r.update(&[at(2.0, 45.0)], false),
+            Some(Event::Started(Edge::Left))
+        );
+        r.cancel();
+        assert_eq!(r.update(&[at(2.0, 35.0)], false), None);
+        assert_eq!(r.update(&[], false), None);
+        assert!(r.is_idle());
+
+        // The next touch starts a slide again.
+        r.update(&[at(2.0, 50.0)], false);
+        assert_eq!(
+            r.update(&[at(2.0, 45.0)], false),
+            Some(Event::Started(Edge::Left))
+        );
     }
 }
