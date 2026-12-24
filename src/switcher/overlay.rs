@@ -367,6 +367,9 @@ impl Overlay {
             Command::Add(cards) => {
                 if let Some(deck) = self.open_deck() {
                     deck.scene.drag(cards);
+                    // Without animations the deck has already jumped and does not
+                    // move, so this frame has to be asked for.
+                    deck.last.get_or_insert_with(Instant::now);
                 }
             }
             Command::End => {
@@ -423,7 +426,9 @@ impl Overlay {
         let (windows, front) = self.find_windows();
         let front = front.map(|i| &windows[i]);
         let result = Monitor::find(self.fixed, front).and_then(|monitor| {
-            self.early = front.map(|front| Early::take(front, monitor.size()));
+            self.early = front
+                .filter(|front| !front.minimized)
+                .map(|front| Early::take(front, monitor.size()));
             self.make_renderer(monitor)
         });
         if let Err(e) = result {
@@ -450,9 +455,14 @@ impl Overlay {
 
     fn begin(&mut self) -> Result<()> {
         let begun = Instant::now();
+        // The last deck can still be closing. It must not stand still on the
+        // screen while this one gets ready.
+        if self.deck.is_some() {
+            self.close();
+        }
+        let early = self.early.take();
         let (mut windows, front) = self.find_windows();
         if windows.is_empty() {
-            self.close();
             return Ok(());
         }
         // The list is in order of use, but a window that stays on top of the
@@ -482,9 +492,7 @@ impl Overlay {
         // picture before anything appears.
         let mut has_first = false;
         if from_front && !windows[0].minimized {
-            let early = self
-                .early
-                .take()
+            let early = early
                 .filter(|early| early.window == windows[0].handle && early.taken.elapsed() < FRESH)
                 .unwrap_or_else(|| Early::take(&windows[0], size));
             if let Ok(Some(picture)) = early.picture.recv_timeout(PATIENCE) {
