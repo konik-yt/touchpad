@@ -193,11 +193,10 @@ unsafe extern "system" fn collect(hwnd: HWND, list: LPARAM) -> BOOL {
     let windows = unsafe { &mut *(list.0 as *mut Vec<Window>) };
     let mut process = 0;
     unsafe { GetWindowThreadProcessId(hwnd, Some(&mut process)) };
-    let ex_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
     let counts = unsafe { IsWindowVisible(hwnd) }.as_bool()
         && process != std::process::id()
         && hwnd != unsafe { GetShellWindow() }
-        && in_alt_tab(ex_style, representative(hwnd) == hwnd)
+        && in_alt_tab(ex_style(hwnd), representative(hwnd) == hwnd)
         // Windows cloaks suspended apps and the windows of other desktops.
         && dwm_attribute(hwnd, DWMWA_CLOAKED).unwrap_or(0u32) == 0;
     if counts && let Some(title) = title(hwnd) {
@@ -231,14 +230,21 @@ fn with_owners(hwnd: HWND) -> impl Iterator<Item = HWND> {
 }
 
 /// The one window that Alt+Tab shows for a window and all its owners and
-/// dialogs: the first visible one from the last active popup of the root owner.
+/// dialogs: the last active popup of the root owner, or its first owner that can
+/// be listed. A bubble of a browser cannot, because it has no title.
 fn representative(hwnd: HWND) -> HWND {
     let root = unsafe { GetAncestor(hwnd, GA_ROOTOWNER) };
-    let popup = |window: &HWND| Some(unsafe { GetLastActivePopup(*window) });
-    successors(popup(&root), popup)
-        .take(MAX_CHAIN)
-        .find(|&window| unsafe { IsWindowVisible(window) }.as_bool())
+    with_owners(unsafe { GetLastActivePopup(root) })
+        .find(|&window| {
+            unsafe { IsWindowVisible(window) }.as_bool()
+                && in_alt_tab(ex_style(window), true)
+                && title(window).is_some()
+        })
         .unwrap_or(root)
+}
+
+fn ex_style(hwnd: HWND) -> u32 {
+    unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 }
 }
 
 /// The title. Windows keeps a copy of it, so this never waits for the program.
@@ -651,7 +657,11 @@ fn premultiply(pixel: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use windows::Win32::Graphics::Gdi::CreateBitmap;
-    use windows::Win32::UI::WindowsAndMessaging::CreateIconIndirect;
+    use windows::Win32::UI::Input::KeyboardAndMouse::SetActiveWindow;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateIconIndirect, CreateWindowExW, DestroyWindow, SetWindowTextW, WS_POPUP, WS_VISIBLE,
+    };
+    use windows::core::{PCWSTR, w};
 
     use super::*;
 
@@ -688,6 +698,29 @@ mod tests {
         // A window that asks for a taskbar button is always there.
         assert!(in_alt_tab(inactive | app, true));
         assert!(in_alt_tab(app, false));
+    }
+
+    #[test]
+    fn a_bubble_does_not_stand_for_its_window_but_a_dialog_does() {
+        // Off the screen, and only active for this thread.
+        let window = |title: PCWSTR, owner: Option<HWND>| unsafe {
+            let (style, none) = (WS_POPUP | WS_VISIBLE, WINDOW_EX_STYLE(0));
+            let class = w!("Static");
+            CreateWindowExW(
+                none, class, title, style, -32000, -32000, 9, 9, owner, None, None, None,
+            )
+            .unwrap()
+        };
+        let main = window(w!("Main"), None);
+        let popup = window(w!(""), Some(main));
+        unsafe { SetActiveWindow(popup) }.unwrap();
+        assert_eq!(unsafe { GetLastActivePopup(main) }, popup);
+        assert_eq!(representative(main), main);
+        assert_eq!(representative(popup), main);
+
+        unsafe { SetWindowTextW(popup, w!("Dialog")) }.unwrap();
+        assert_eq!(representative(main), popup);
+        unsafe { DestroyWindow(main) }.unwrap();
     }
 
     #[test]
