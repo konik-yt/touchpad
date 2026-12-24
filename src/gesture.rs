@@ -52,8 +52,12 @@ pub struct Contact {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Event {
     Started(Edge),
-    /// Distance since the last event. Up and right are positive.
-    Moved(f64),
+    Moved {
+        /// Distance along the edge since the last event. Up and right are positive.
+        mm: f64,
+        /// How far the finger is from the edge now, in millimetres.
+        from_edge: f64,
+    },
     /// Every finger lifted.
     Ended,
     /// The slide stopped for another reason, such as a second finger or a pause.
@@ -170,7 +174,7 @@ impl Recognizer {
                 }
             }
             State::Sliding { edge, last } if last.id == contact.id => {
-                let distance = if edge.is_level() {
+                let mm = if edge.is_level() {
                     contact.x - last.x
                 } else {
                     last.y - contact.y
@@ -179,7 +183,10 @@ impl Recognizer {
                     edge,
                     last: contact,
                 };
-                (distance != 0.0).then_some(Event::Moved(distance))
+                (mm != 0.0).then(|| Event::Moved {
+                    mm,
+                    from_edge: self.distance_from(edge, contact),
+                })
             }
             // The finger was replaced by another one between two reports.
             State::Pending { .. } | State::Sliding { .. } => {
@@ -188,6 +195,17 @@ impl Recognizer {
             }
             State::Ignored => None,
         }
+    }
+
+    /// Never negative, because a report can lie just outside the pad.
+    fn distance_from(&self, edge: Edge, c: Contact) -> f64 {
+        let distance = match edge {
+            Edge::Left => c.x,
+            Edge::Right => self.width - c.x,
+            Edge::Bottom => self.height - c.y,
+            Edge::Top => c.y,
+        };
+        distance.max(0.0)
     }
 
     fn in_strip(&self, c: Contact) -> bool {
@@ -237,6 +255,10 @@ mod tests {
         Contact { id: 1, x, y }
     }
 
+    fn moved(mm: f64, from_edge: f64) -> Event {
+        Event::Moved { mm, from_edge }
+    }
+
     /// Replays one finger along a path, then lifts it.
     fn replay(path: &[(f64, f64)]) -> Vec<Event> {
         let mut r = Recognizer::new(W, H, STRIPS);
@@ -252,11 +274,11 @@ mod tests {
     fn sliding_up_an_edge_is_positive() {
         assert_eq!(
             replay(&[(115.0, 50.0), (115.0, 47.0), (115.0, 42.0)]),
-            [Event::Started(Edge::Right), Event::Moved(5.0), Event::Ended]
+            [Event::Started(Edge::Right), moved(5.0, 2.0), Event::Ended]
         );
         assert_eq!(
             replay(&[(2.0, 20.0), (2.0, 23.0), (2.0, 28.0)]),
-            [Event::Started(Edge::Left), Event::Moved(-5.0), Event::Ended]
+            [Event::Started(Edge::Left), moved(-5.0, 2.0), Event::Ended]
         );
     }
 
@@ -264,11 +286,7 @@ mod tests {
     fn sliding_right_along_the_bottom_is_positive() {
         assert_eq!(
             replay(&[(50.0, 70.0), (53.0, 70.0), (57.0, 70.0)]),
-            [
-                Event::Started(Edge::Bottom),
-                Event::Moved(4.0),
-                Event::Ended
-            ]
+            [Event::Started(Edge::Bottom), moved(4.0, 2.0), Event::Ended]
         );
     }
 
@@ -276,7 +294,38 @@ mod tests {
     fn sliding_right_along_the_top_is_positive() {
         assert_eq!(
             replay(&[(50.0, 2.0), (53.0, 2.0), (57.0, 2.0)]),
-            [Event::Started(Edge::Top), Event::Moved(4.0), Event::Ended]
+            [Event::Started(Edge::Top), moved(4.0, 2.0), Event::Ended]
+        );
+    }
+
+    #[test]
+    fn a_movement_carries_the_distance_from_its_edge() {
+        for (edge, path) in [
+            (Edge::Left, [(2.0, 50.0), (2.0, 47.0), (30.0, 42.0)]),
+            (Edge::Right, [(115.0, 50.0), (115.0, 47.0), (87.0, 42.0)]),
+            (Edge::Bottom, [(50.0, 70.0), (53.0, 70.0), (58.0, 42.0)]),
+            (Edge::Top, [(50.0, 2.0), (53.0, 2.0), (58.0, 30.0)]),
+        ] {
+            assert_eq!(
+                replay(&path),
+                [Event::Started(edge), moved(5.0, 30.0), Event::Ended]
+            );
+        }
+    }
+
+    #[test]
+    fn the_distance_from_the_edge_is_never_negative() {
+        assert_eq!(
+            replay(&[(115.0, 50.0), (115.0, 47.0), (117.5, 42.0)])[1],
+            moved(5.0, 0.0)
+        );
+    }
+
+    #[test]
+    fn moving_only_away_from_the_edge_sends_nothing() {
+        assert_eq!(
+            replay(&[(115.0, 50.0), (115.0, 47.0), (80.0, 47.0)]),
+            [Event::Started(Edge::Right), Event::Ended]
         );
     }
 
@@ -347,7 +396,7 @@ mod tests {
         // Touchpads can repeat the last position before reporting the lift.
         assert_eq!(
             replay(&[(115.0, 50.0), (115.0, 47.0), (115.0, 42.0), (115.0, 42.0)]),
-            [Event::Started(Edge::Right), Event::Moved(5.0), Event::Ended]
+            [Event::Started(Edge::Right), moved(5.0, 2.0), Event::Ended]
         );
     }
 

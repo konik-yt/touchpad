@@ -25,9 +25,9 @@ Every tap starts off, so an update changes nothing until the user chooses an act
 6. The freeze ends by itself if touch data stops arriving, so a fault cannot leave the cursor stuck. If no data arrives for 3 seconds, or if the app is paused, the slide cancels too.
 7. Volume and brightness change from their current level. A full-length slide covers 0 to 100% at default sensitivity.
 8. Raising the volume while muted also unmutes it.
-9. Video seek moves from the current position. A full-length slide covers the whole video at default sensitivity. The player jumps at most every 100 ms during a slide.
+9. Video seek moves from the current position. A full-length slide covers the whole video at default sensitivity. The player jumps at most every 100 ms during a slide. Moving the finger away from the edge makes the seek slower. The speed stays the same up to 8 mm past the strip. Beyond that it halves for every 7 mm, down to 1/32. Only movement along the edge moves the video, so a change of distance never makes it jump.
 10. If several players are open, video seek controls the one that is playing. If none is playing, it controls the one Windows shows in its media popup.
-11. If no player shares its length with Windows, video seek sends one arrow key press per 8 mm to the active window. In a browser with no player, the video is still loading, so the slide waits for it and sends no keys.
+11. If no player shares its length with Windows, video seek sends one arrow key press per 8 mm to the active window, at any distance from the edge. In a browser with no player, the video is still loading, so the slide waits for it and sends no keys.
 12. Previous or next track fires once per slide. If the player has no such track, a message says so. The key is still pressed, in case the player reports it wrongly.
 13. Windows shows a deck of the open windows in Alt+Tab order, advancing one card every 10 mm. Lifting the finger brings the chosen window to the front, and cancelling leaves the windows as they are.
 
@@ -164,7 +164,7 @@ Done when the downloaded `.exe` runs on this laptop and the speed limits pass ag
 - The header does not say whether a key went down or up, so a key that goes up during a touch also takes the tap away.
 - Under 1 mm from an edge, Windows ignores most taps itself. The app still sees them, so actions work there.
 - Store apps that share `ApplicationFrameHost.exe` count as one program.
-- Long videos move in big jumps. On this touchpad, 1 mm covers about 25 seconds of a 42 minute video. A lower sensitivity gives finer control.
+- Long videos move in big jumps along the edge. On this touchpad, 1 mm covers about 25 seconds of a 42 minute video. Moving the finger away from the edge gives finer control, and so does a lower sensitivity.
 - A player that does not share its length, such as a live stream, gets arrow keys only if no other player is open. Otherwise the slide moves the other player.
 - Browsers may not share muted or very short videos with Windows. Video seek does nothing for those.
 - Arrow keys do something else when a video is not focused, such as moving a text cursor.

@@ -40,6 +40,13 @@ Click the taskbar icon and choose Settings to change:
 
 Changes work on the next touch. The settings are saved in `%APPDATA%\touchpad\config.toml`, which you can also edit by hand.
 
+### Finding a spot in a video
+
+A slide along the full edge covers the whole video, so a long video moves fast. Pull the finger away from the edge, towards the middle of the touchpad, to move through it more slowly.
+
+- The speed stays the same up to 8 mm past the strip. Beyond that it halves for every 7 mm, down to 1/32.
+- Move back towards the edge to go faster again. The video moves only when the finger moves along the edge.
+
 ### Switching windows
 
 Choose Windows for an edge in settings to switch between open windows.
@@ -79,7 +86,7 @@ In the file, each program is an entry under `[[apps]]`. An old `disabled_apps` l
 - Holding a key down, such as Ctrl, counts as typing while the key repeats, so a tap does not run its action then.
 - Under 1 mm from an edge, Windows ignores most taps itself. A tap action still works there.
 - Store apps share `ApplicationFrameHost.exe`, so they count as one program.
-- A video in a player that does not share its length with Windows moves with the arrow keys instead.
+- A video in a player that does not share its length with Windows moves with the arrow keys instead, and distance from the edge does not slow it down.
 - Browsers may not share muted or very short videos, so the bottom edge does nothing for those.
 - The level bar may not appear over games in exclusive fullscreen.
 - Screen readers cannot read the settings window.

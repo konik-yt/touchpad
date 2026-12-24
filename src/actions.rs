@@ -26,6 +26,15 @@ const WINDOW_MM: f64 = 10.0;
 /// length, because it has to start and stop on the pad.
 const FULL_SLIDE: f64 = 0.85;
 
+/// How far past the strip a finger can drift before a video slide slows down.
+const DRIFT_MM: f64 = 8.0;
+
+/// The distance that halves the speed of a video slide.
+const HALF_SPEED_MM: f64 = 7.0;
+
+/// The lowest speed of a video slide, so it never seems stuck.
+const MIN_VIDEO_SPEED: f64 = 1.0 / 32.0;
+
 pub struct Actions {
     volume: Slider,
     laptop: Slider,
@@ -48,7 +57,7 @@ struct Slide {
 enum Kind {
     Volume,
     Brightness { laptop: bool, external: bool },
-    Video,
+    Video { width_mm: f64 },
     Keys { keys: KeyPair, steps: Steps },
     Track { steps: Steps, done: bool },
     Scroll { horizontal: bool, steps: Steps },
@@ -131,7 +140,9 @@ impl Actions {
             Action::VideoSeek => {
                 show(Source::Video);
                 self.media.begin(edge_mm * FULL_SLIDE);
-                Kind::Video
+                Kind::Video {
+                    width_mm: settings.width_mm,
+                }
             }
             Action::Shortcuts => {
                 let (Some(forward), Some(back)) = (&settings.forward, &settings.back) else {
@@ -191,7 +202,8 @@ impl Actions {
         }
     }
 
-    pub fn add(&mut self, finger_mm: f64, received: Instant) {
+    /// `from_edge` is the distance of the finger from the edge in millimetres.
+    pub fn add(&mut self, finger_mm: f64, from_edge: f64, received: Instant) {
         let Some(slide) = &mut self.slide else {
             return;
         };
@@ -207,7 +219,7 @@ impl Actions {
                     self.external.add(level, received);
                 }
             }
-            Kind::Video => self.media.add(mm),
+            Kind::Video { width_mm } => self.media.add(mm, video_speed(from_edge, *width_mm)),
             Kind::Keys { keys, steps } => keys.press(steps.take(mm)),
             Kind::Track { steps, done } => {
                 let steps = steps.take(mm);
@@ -242,7 +254,9 @@ impl Actions {
 
     fn finish(&mut self, cancelled: bool) {
         match self.slide.take().map(|s| s.kind) {
-            Some(Kind::Volume | Kind::Brightness { .. } | Kind::Video | Kind::Track { .. }) => {
+            Some(
+                Kind::Volume | Kind::Brightness { .. } | Kind::Video { .. } | Kind::Track { .. },
+            ) => {
                 self.bar.end();
             }
             Some(Kind::Windows) => {
@@ -282,6 +296,13 @@ fn screens(choice: Screen, laptop_on: bool) -> (bool, bool) {
     (laptop, external)
 }
 
+/// The speed of a video slide. It drops as the finger moves away from the edge,
+/// because 1 mm of a long video is too much to hit an exact spot.
+fn video_speed(from_edge: f64, width_mm: f64) -> f64 {
+    let beyond = (from_edge - width_mm - DRIFT_MM).max(0.0);
+    0.5_f64.powf(beyond / HALF_SPEED_MM).max(MIN_VIDEO_SPEED)
+}
+
 /// Turns movement into whole steps and carries the remainder over.
 pub struct Steps {
     size_mm: f64,
@@ -307,6 +328,7 @@ impl Steps {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gesture::{Contact, Event, Recognizer, Strips};
 
     #[test]
     fn small_movements_add_up_to_a_step() {
@@ -314,6 +336,67 @@ mod tests {
         assert_eq!(steps.take(5.0), 0);
         assert_eq!(steps.take(5.0), 1);
         assert_eq!(steps.take(-18.0), -2);
+    }
+
+    #[test]
+    fn video_speed_is_unchanged_near_the_edge() {
+        for width in [3.0, 8.0, 30.0] {
+            for from_edge in [0.0, width, width + 8.0] {
+                assert_eq!(video_speed(from_edge, width), 1.0, "{from_edge} {width}");
+            }
+        }
+    }
+
+    #[test]
+    fn video_speed_halves_every_7_mm_down_to_a_limit() {
+        for width in [3.0, 8.0, 30.0] {
+            for (beyond, speed) in [
+                (7.0, 0.5),
+                (14.0, 0.25),
+                (35.0, 1.0 / 32.0),
+                (500.0, 1.0 / 32.0),
+            ] {
+                let from_edge = width + 8.0 + beyond;
+                assert_eq!(video_speed(from_edge, width), speed, "{from_edge} {width}");
+            }
+        }
+        // It changes smoothly, not in steps.
+        assert!((video_speed(19.5, 8.0) - 0.5_f64.sqrt()).abs() < 1e-9);
+    }
+
+    #[test]
+    fn video_speed_never_rises_with_the_distance() {
+        let speeds: Vec<_> = (0..1200)
+            .map(|i| video_speed(f64::from(i) / 10.0, 8.0))
+            .collect();
+        assert!(speeds.is_sorted_by(|a, b| a >= b));
+    }
+
+    #[test]
+    fn a_slide_out_along_and_back_adds_up() {
+        let strips = Strips {
+            bottom: Some(8.0),
+            ..Strips::default()
+        };
+        let mut recognizer = Recognizer::new(117.0, 72.0, strips);
+        let mut total = 0.0;
+        for (x, y) in [
+            (20.0, 70.0),
+            (23.0, 70.0),
+            (33.0, 70.0), // 10 mm at full speed
+            (33.0, 49.0), // away from the edge
+            (43.0, 49.0), // 10 mm at half speed
+            (43.0, 42.0), // further away
+            (31.0, 42.0), // 12 mm back at a quarter of the speed
+            (31.0, 70.0), // back to the edge
+            (36.0, 70.0), // 5 mm at full speed
+        ] {
+            let event = recognizer.update(&[Contact { id: 1, x, y }], false);
+            if let Some(Event::Moved { mm, from_edge }) = event {
+                total += mm * video_speed(from_edge, 8.0);
+            }
+        }
+        assert_eq!(total, 10.0 + 5.0 - 3.0 + 5.0);
     }
 
     #[test]
@@ -365,7 +448,7 @@ mod tests {
                 capture::events(|| {
                     actions.begin(Edge::Left, 72.0, &config(action));
                     for &mm in movements {
-                        actions.add(mm, Instant::now());
+                        actions.add(mm, 0.0, Instant::now());
                     }
                     actions.end();
                 })
