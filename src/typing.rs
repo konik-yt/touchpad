@@ -40,10 +40,11 @@ pub fn register(window: HWND) -> Result<()> {
 /// or up is stored beside the key itself, so the app does not know that either.
 pub fn sender(handle: HRAWINPUT) -> Option<Sender> {
     let mut header = RAWINPUTHEADER::default();
-    let mut size = size_of::<RAWINPUTHEADER>() as u32;
+    let whole = size_of::<RAWINPUTHEADER>() as u32;
+    let mut size = whole;
     let data = Some((&raw mut header).cast::<c_void>());
-    let read = unsafe { GetRawInputData(handle, RID_HEADER, data, &mut size, size) };
-    (read == size_of::<RAWINPUTHEADER>() as u32).then(|| sender_of(&header))
+    let read = unsafe { GetRawInputData(handle, RID_HEADER, data, &mut size, whole) };
+    (read == whole).then(|| sender_of(&header))
 }
 
 fn sender_of(header: &RAWINPUTHEADER) -> Sender {
