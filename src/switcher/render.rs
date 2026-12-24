@@ -373,9 +373,10 @@ impl<const N: usize> Shape<N> {
     fn fill(&mut self, gpu: &Gpu, quads: impl ExactSizeIterator<Item = [Row; N]>) -> Result<()> {
         let count = quads.len();
         if count > self.room {
-            self.room = count.next_power_of_two().max(16);
-            let size = self.room * size_of::<[Row; N]>();
+            let room = count.next_power_of_two().max(16);
+            let size = room * size_of::<[Row; N]>();
             self.rows = Some(buffer(gpu, size, D3D11_BIND_VERTEX_BUFFER)?);
+            self.room = room;
         }
         match &self.rows {
             Some(rows) => write(gpu, rows, quads),

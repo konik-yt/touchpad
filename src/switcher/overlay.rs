@@ -364,7 +364,9 @@ impl Overlay {
                     deck.scene.drag(cards);
                     // Without animations the deck has already jumped and does not
                     // move, so this frame has to be asked for.
-                    deck.last.get_or_insert_with(Instant::now);
+                    if !deck.scene.is_moving() {
+                        deck.last.get_or_insert_with(Instant::now);
+                    }
                 }
             }
             Command::End => {
