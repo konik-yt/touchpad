@@ -56,3 +56,11 @@ python lab.py report RUN...
 - The ladder goes up 3 dB at a time from -40 dBFS. It plays 20 pulses, 250 ms apart, per step. It stops when a key says it rattles, when the microphone finds new broadband noise, or when a step adds less than 1 dB of movement. If the phone cannot measure F it says that the movement check is off.
 - The blind test has two intervals in each trial, marked 1 and 2 on the screen. One holds the pulse, picked with `secrets`. The answers get no feedback. The key is hidden until the end: the script prints only a SHA-256 of the key and a salt at the start, and saves the key when the last answer is in. It then gives the score and the one-sided binomial chance of that score or better by guessing.
 - `--control` is the same test with the finger lifted off the touchpad. If the control passes too, the pulse was heard and not felt.
+
+## Decisions made before any test
+
+- A pulse counts as felt at 15 or more correct answers of 20. Guessing gets there 2.1% of the time.
+- In normal use the effect should be silent. A quiet tick may be acceptable, depending on how quiet it is.
+- If the pulse cannot be felt with the sound masked, the idea is dropped. A sound-only effect is not wanted.
+- Taps and steps in a slide would trigger it.
+- The known phone is an iPhone. Apps get about 100 samples per second, so it can measure up to about 50 Hz and none of the sweep directly.
