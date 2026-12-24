@@ -11,6 +11,7 @@ mod config;
 mod cursor;
 mod display;
 mod external;
+mod fonts;
 mod foreground;
 mod gesture;
 mod keys;
@@ -20,6 +21,7 @@ mod record;
 mod settings;
 mod shortcut;
 mod startup;
+mod switcher;
 mod tap;
 mod theme;
 mod touchpad;
@@ -46,6 +48,10 @@ fn main() {
         if let Err(e) = bench::run() {
             eprintln!("The bench stopped: {e}");
         }
+        return;
+    }
+    if std::env::args().nth(1).as_deref() == Some(switcher::ARGUMENT) {
+        switcher::run_demo(&std::env::args().skip(2).collect::<Vec<_>>());
         return;
     }
     if std::env::args().nth(1).as_deref() == Some(settings::ARGUMENT) {
