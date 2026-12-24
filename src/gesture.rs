@@ -54,7 +54,10 @@ pub enum Event {
     Started(Edge),
     /// Distance since the last event. Up and right are positive.
     Moved(f64),
+    /// Every finger lifted.
     Ended,
+    /// The slide stopped for another reason, such as a second finger or a pause.
+    Cancelled,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -99,23 +102,34 @@ impl Recognizer {
         self.strips = strips;
     }
 
+    /// Stops a slide in progress and ignores the touch until every finger lifts.
+    pub fn cancel(&mut self) {
+        if matches!(self.state, State::Sliding { .. }) {
+            self.state = State::Ignored;
+        }
+    }
+
     /// Takes every finger currently on the pad. A blocked touch stays normal
     /// until every finger lifts.
     pub fn update(&mut self, contacts: &[Contact], blocked: bool) -> Option<Event> {
         let was_sliding = matches!(self.state, State::Sliding { .. });
-        let ended = was_sliding.then_some(Event::Ended);
 
         if contacts.is_empty() {
             self.state = State::Idle;
-            return ended;
+            return was_sliding.then_some(if blocked {
+                Event::Cancelled
+            } else {
+                Event::Ended
+            });
         }
+        let cancelled = was_sliding.then_some(Event::Cancelled);
         let [contact] = *contacts else {
             self.state = State::Ignored;
-            return ended;
+            return cancelled;
         };
         if blocked {
             self.state = State::Ignored;
-            return ended;
+            return cancelled;
         }
 
         match self.state {
@@ -162,7 +176,7 @@ impl Recognizer {
             // The finger was replaced by another one between two reports.
             State::Pending { .. } | State::Sliding { .. } => {
                 self.state = State::Ignored;
-                ended
+                cancelled
             }
             State::Ignored => None,
         }
@@ -321,6 +335,15 @@ mod tests {
     }
 
     #[test]
+    fn a_lift_ends_the_slide() {
+        // Touchpads can repeat the last position before reporting the lift.
+        assert_eq!(
+            replay(&[(115.0, 50.0), (115.0, 47.0), (115.0, 42.0), (115.0, 42.0)]),
+            [Event::Started(Edge::Right), Event::Moved(5.0), Event::Ended]
+        );
+    }
+
+    #[test]
     fn a_second_finger_cancels_until_every_finger_lifts() {
         let mut r = Recognizer::new(W, H, STRIPS);
         r.update(&[at(2.0, 50.0)], false);
@@ -332,15 +355,69 @@ mod tests {
         };
         assert_eq!(
             r.update(&[at(2.0, 44.0), second], false),
-            Some(Event::Ended)
+            Some(Event::Cancelled)
         );
+        assert_eq!(r.update(&[at(2.0, 40.0), second], false), None);
         assert_eq!(r.update(&[at(2.0, 30.0)], false), None);
-        r.update(&[], false);
+        assert_eq!(r.update(&[], false), None);
         r.update(&[at(2.0, 50.0)], false);
         assert_eq!(
             r.update(&[at(2.0, 45.0)], false),
             Some(Event::Started(Edge::Left))
         );
+    }
+
+    #[test]
+    fn a_block_cancels_a_slide_once() {
+        let mut r = Recognizer::new(W, H, STRIPS);
+        r.update(&[at(2.0, 50.0)], false);
+        assert_eq!(
+            r.update(&[at(2.0, 45.0)], false),
+            Some(Event::Started(Edge::Left))
+        );
+        assert_eq!(r.update(&[at(2.0, 44.0)], true), Some(Event::Cancelled));
+        assert_eq!(r.update(&[at(2.0, 40.0)], true), None);
+        assert_eq!(r.update(&[at(2.0, 35.0)], false), None);
+        assert_eq!(r.update(&[], false), None);
+
+        // Blocking on the lift report itself also cancels and returns to idle.
+        r.update(&[at(2.0, 50.0)], false);
+        assert_eq!(
+            r.update(&[at(2.0, 45.0)], false),
+            Some(Event::Started(Edge::Left))
+        );
+        assert_eq!(r.update(&[], true), Some(Event::Cancelled));
+        assert!(r.is_idle());
+        assert_eq!(r.update(&[], false), None);
+    }
+
+    #[test]
+    fn a_replaced_finger_cancels_a_slide_once() {
+        let mut r = Recognizer::new(W, H, STRIPS);
+        r.update(&[at(2.0, 50.0)], false);
+        assert_eq!(
+            r.update(&[at(2.0, 45.0)], false),
+            Some(Event::Started(Edge::Left))
+        );
+        let other = Contact {
+            id: 2,
+            x: 2.0,
+            y: 44.0,
+        };
+        assert_eq!(r.update(&[other], false), Some(Event::Cancelled));
+        assert_eq!(
+            r.update(
+                &[Contact {
+                    id: 2,
+                    x: 2.0,
+                    y: 35.0
+                }],
+                false
+            ),
+            None
+        );
+        assert_eq!(r.update(&[], false), None);
+        assert!(r.is_idle());
     }
 
     #[test]
@@ -366,6 +443,27 @@ mod tests {
         assert_eq!(
             r.update(&[at(100.0, 40.0)], false),
             Some(Event::Started(Edge::Right))
+        );
+    }
+
+    #[test]
+    fn cancel_ignores_the_rest_of_the_slide() {
+        let mut r = Recognizer::new(W, H, STRIPS);
+        r.update(&[at(2.0, 50.0)], false);
+        assert_eq!(
+            r.update(&[at(2.0, 45.0)], false),
+            Some(Event::Started(Edge::Left))
+        );
+        r.cancel();
+        assert_eq!(r.update(&[at(2.0, 35.0)], false), None);
+        assert_eq!(r.update(&[], false), None);
+        assert!(r.is_idle());
+
+        // The next touch starts a slide again.
+        r.update(&[at(2.0, 50.0)], false);
+        assert_eq!(
+            r.update(&[at(2.0, 45.0)], false),
+            Some(Event::Started(Edge::Left))
         );
     }
 }
