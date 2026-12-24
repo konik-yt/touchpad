@@ -25,6 +25,9 @@ const SILENCE: Duration = Duration::from_millis(500);
 /// Windows releases the button of a tap's click up to this long after the lift.
 /// A finger that lands before that keeps it down until it lifts.
 const HELD_CLICK: Duration = Duration::from_millis(250);
+/// A finger that lands sooner than this after a key is probably a palm or thumb
+/// of someone who types, so it makes no tap.
+const TYPING: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Button {
@@ -132,6 +135,8 @@ pub struct Taps {
     reported: Option<Instant>,
     /// When the pad last became empty.
     emptied: Option<Instant>,
+    /// When a key last went down or up.
+    typed: Option<Instant>,
 }
 
 impl Taps {
@@ -142,12 +147,31 @@ impl Taps {
             owed: [0; 2],
             reported: None,
             emptied: None,
+            typed: None,
         }
     }
 
-    /// Forgets every touch, for when touch data stops.
+    /// Forgets every touch, for when touch data stops. The user may still type.
     pub fn reset(&mut self) {
-        *self = Self::new();
+        *self = Self {
+            typed: self.typed,
+            ..Self::new()
+        };
+    }
+
+    /// Call when a key of a real keyboard goes down or up. The touch on the pad
+    /// loses its tap at once, because its click can arrive before the next report.
+    pub fn on_key(&mut self, now: Instant) {
+        self.typed = Some(now);
+        if let Some(touch) = &mut self.touch {
+            // A blocked click has to be made up for, as in `follow`.
+            touch.candidate = touch.candidate.filter(|c| c.claimed);
+        }
+    }
+
+    fn is_typing(&self, now: Instant) -> bool {
+        let since = self.typed.map(|at| now.duration_since(at));
+        since.is_some_and(|time| time < TYPING)
     }
 
     /// Call for every report. `action_at` says whether a tap at a spot has an
@@ -176,6 +200,7 @@ impl Taps {
             touch.follow(touches, now, blocked);
             return None;
         }
+        let blocked = blocked || self.is_typing(now);
         let candidate = match touches.fingers[..] {
             [landed] if !touches.palm && !touches.pressed && !blocked => {
                 spot_at(landed.x, landed.y, width, height)
@@ -340,6 +365,11 @@ mod tests {
         fn tap(&mut self, ms: u64, place: (f64, f64)) -> Option<Spot> {
             assert_eq!(self.finger(ms, place), None);
             self.lift(ms + 100)
+        }
+
+        fn key(&mut self, ms: u64) {
+            let now = self.at(ms);
+            self.taps.on_key(now);
         }
 
         fn press(&mut self, ms: u64) -> bool {
@@ -526,6 +556,82 @@ mod tests {
             assert_eq!(run.report(20, Touches::default(), at == 20), None, "{at}");
             assert!(!run.press(21));
         }
+    }
+
+    #[test]
+    fn a_finger_that_lands_within_500_ms_of_a_key_makes_no_tap() {
+        for (landing, spot) in [(0, None), (499, None), (500, LEFT_EDGE)] {
+            let mut run = Run::new();
+            run.key(1000);
+            assert_eq!(run.tap(1000 + landing, LEFT), spot, "{landing}");
+        }
+        // The last key counts, not the first.
+        let mut run = Run::new();
+        run.key(0);
+        run.key(400);
+        assert_eq!(run.tap(600, LEFT), None);
+    }
+
+    #[test]
+    fn a_key_during_a_touch_makes_it_no_tap() {
+        let mut run = Run::new();
+        run.finger(0, LEFT);
+        run.key(50);
+        // Its click passes even if no report came since the key.
+        assert!(!run.needs_hook(51));
+        assert!(!run.press(51));
+        assert!(!run.release());
+        run.finger(60, LEFT);
+        assert_eq!(run.lift(100), None);
+    }
+
+    #[test]
+    fn the_click_of_a_tap_right_after_a_key_passes() {
+        let mut run = Run::new();
+        run.key(0);
+        run.finger(100, LEFT);
+        assert!(!run.needs_hook(100));
+        assert_eq!(run.lift(200), None);
+        assert!(!run.needs_hook(201));
+        assert!(!run.press(210));
+        assert!(!run.release());
+    }
+
+    #[test]
+    fn a_key_spoils_only_the_touch_near_it() {
+        let mut run = Run::new();
+        run.key(0);
+        assert_eq!(run.tap(300, LEFT), None);
+        assert_eq!(run.tap(600, LEFT), LEFT_EDGE);
+        assert!(run.press(710));
+        assert!(run.release());
+        // A key after the lift leaves the click of that tap blocked.
+        assert_eq!(run.tap(2000, LEFT), LEFT_EDGE);
+        run.key(2105);
+        assert!(run.press(2110));
+        assert!(run.release());
+    }
+
+    #[test]
+    fn a_blocked_click_keeps_its_tap_when_a_key_goes_down() {
+        let mut run = Run::new();
+        run.finger(0, LEFT);
+        assert!(run.press(90));
+        run.key(95);
+        assert_eq!(run.lift(100), LEFT_EDGE);
+        assert!(run.release());
+    }
+
+    #[test]
+    fn a_key_is_remembered_when_touches_are_forgotten() {
+        let mut run = Run::new();
+        run.finger(0, MIDDLE);
+        run.key(900);
+        // The lift was never reported, so this landing forgets the old touch.
+        assert_eq!(run.tap(1000, LEFT), None);
+        run.key(2000);
+        run.taps.reset();
+        assert_eq!(run.tap(2100, LEFT), None);
     }
 
     #[test]

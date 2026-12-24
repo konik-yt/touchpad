@@ -56,6 +56,7 @@ Choose an edge in settings and open Tap, or click a corner. A tap can mute, play
 - A tap is one finger that lifts within a quarter of a second and moves less than 2 mm, without pressing the pad down.
 - A tap within 12 mm of an edge belongs to that edge. A tap within 12 mm of two edges belongs to that corner. The width of the strip for slides does not matter.
 - A tap with an action does not click. A tap without one clicks as before, and pressing the pad down always clicks.
+- A tap within half a second after a key press, or while you press a key, does not run its action. It clicks as before, because it may be a palm or thumb that brushes the pad while you type.
 - Taps are left alone while the app is paused, in a program where gestures are off, and while you hold a mouse button down.
 
 ### Settings for one program
@@ -74,7 +75,8 @@ In the file, each program is an entry under `[[apps]]`. An old `disabled_apps` l
 - Gestures may not work while a program that runs as administrator is in front.
 - A tap within 12 mm of an edge or corner that has a tap action no longer clicks. A click from a separate mouse at the same moment as such a tap can be lost too.
 - Right after another touch, a tap runs its action even while you hold a mouse button down.
-- A palm or thumb that brushes an edge while you type could count as a tap. Taps have not been tested with real typing.
+- A palm or thumb that brushes an edge more than half a second after the last key could still count as a tap. Taps have not been tested with real typing.
+- Holding a key down, such as Ctrl, counts as typing while the key repeats, so a tap does not run its action then.
 - Under 1 mm from an edge, Windows ignores most taps itself. A tap action still works there.
 - Store apps share `ApplicationFrameHost.exe`, so they count as one program.
 - A video in a player that does not share its length with Windows moves with the arrow keys instead.
@@ -86,7 +88,7 @@ The app has been tested on one laptop, a Lenovo 83F5. If it does not work on you
 
 ## Privacy
 
-The app makes no network connections and collects nothing.
+The app makes no network connections and collects nothing. It notices that a key was pressed, so it can ignore palms while you type, but it never reads which key.
 
 ## Remove
 

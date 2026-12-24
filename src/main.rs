@@ -26,6 +26,7 @@ mod tap;
 mod theme;
 mod touchpad;
 mod tray;
+mod typing;
 mod volume;
 
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};

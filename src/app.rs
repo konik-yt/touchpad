@@ -24,6 +24,7 @@ use crate::startup;
 use crate::tap::Taps;
 use crate::touchpad::{self, Input, Touches, Touchpad};
 use crate::tray::{Request, Tray};
+use crate::typing::{self, Sender};
 
 /// The cursor unfreezes, and the click hook goes, if no touch report arrives
 /// for this long.
@@ -121,6 +122,9 @@ pub fn run() -> Result<()> {
         )?
     };
     touchpad::register(window)?;
+    if let Err(e) = typing::register(window) {
+        eprintln!("Could not notice typing, so a palm may count as a tap: {e}");
+    }
 
     let file = ConfigFile::open();
     let address = window.0 as isize;
@@ -179,6 +183,13 @@ pub fn run() -> Result<()> {
 impl App {
     fn on_input(&mut self, handle: HRAWINPUT) {
         let received = Instant::now();
+        match typing::sender(handle) {
+            Some(Sender::Device) => {}
+            Some(Sender::Keyboard) => return cursor::with_taps(|taps| taps.on_key(received)),
+            // `Input::read` below would copy the data of a key, so nothing that
+            // could be one gets there.
+            Some(Sender::Program) | None => return,
+        }
         let Some(mut input) = Input::read(handle) else {
             return;
         };
