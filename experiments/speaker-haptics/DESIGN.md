@@ -65,3 +65,5 @@ python lab.py scores RUN...                 every blind score, corrected for the
 - If the pulse cannot be felt with the sound masked, the idea is dropped. A sound-only effect is not wanted.
 - Taps and steps in a slide would trigger it.
 - The known phone is an iPhone. Apps get about 100 samples per second, so it can measure up to about 50 Hz and none of the sweep directly.
+- The blind test uses two pulses, 200 Hz and 315 Hz, both 20 ms long. They were picked before any blind test. At -40 dBFS the laptop's microphone heard nothing clear below 200 Hz, and 315 Hz was the loudest in raw mode. Each plays at the last level before its ladder stopped. No others are added after a fail.
+- `runs/` stays out of git, because it holds microphone recordings of a room.

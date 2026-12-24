@@ -206,6 +206,34 @@ def phone(args):
     print(describe_rate(sampling_rate(samples)))
 
 
+def compare(args):
+    """Plays the same tones raw and normal, in turns, and compares them at the laptop's microphone."""
+    folder = new_run("compare")
+    tones = [80, 100, 125, 160, 200, 250, 315, 400]
+    n = RATE // 2
+    t = np.arange(n) / RATE
+    fade = np.clip(np.minimum(t, t[-1] - t) / 0.025, 0, 1)
+    write_wav(folder / "tones.wav", 10 ** (args.level / 20) * np.concatenate([fade * np.sin(2 * np.pi * f * t) for f in tones]))
+    heard, logs = {"raw": [], "normal": []}, []
+    for i in range(5):
+        for mode in heard:
+            mic = folder / f"{mode}{i + 1}-mic.wav"
+            log = play(folder / "tones.wav", folder / f"{mode}{i + 1}.json", mode, mic)
+            wave = read_wav(mic)
+            # 100 ms of slack at the end of each tone, because the sound arrives late.
+            begin = round((log["first_sample_unix"] - log["mic_first_sample_unix"] + 0.2) * RATE)
+            tone_at = lambda at, f: abs(np.mean(wave[at : at + n // 2] * np.exp(-2j * np.pi * f * t[: n // 2])))
+            heard[mode].append([(tone_at(begin + k * n, f), tone_at(0, f)) for k, f in enumerate(tones)])
+            logs.append(log)
+    save_json(folder / "run.json", {"level_db": args.level, "tones": tones, "heard": heard, "player": logs})
+    print("Microphone level in dBFS, median and range of 5. Room noise is the same measure before the tones.")
+    for k, f in enumerate(tones):
+        for mode, runs in heard.items():
+            loud, room = 20 * np.log10(2 * np.array(runs)[:, k] + 1e-12).T
+            print(f"{f:4} Hz {mode:6} {np.median(loud):6.1f} ({loud.min():.1f} to {loud.max():.1f}), room {np.median(room):6.1f}")
+    print(folder)
+
+
 def sweep(args):
     folder = new_run("sweep")
     write_wav(folder / "sweep.wav", sweep_wave(args.level))
@@ -405,6 +433,7 @@ def main():
         mode,
     ]
     command(phone, url)
+    command(compare, ("--level", {"type": float, "default": -40}))
     command(sweep, url, mode, ("--level", {"type": float, "default": -40}))
     command(ladder, ("--url", {}), *pulse)
     command(
