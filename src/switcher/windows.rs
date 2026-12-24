@@ -664,11 +664,14 @@ fn premultiply(pixel: u32) -> u32 {
 
 #[cfg(test)]
 mod tests {
+    use windows::Win32::Foundation::GENERIC_ALL;
     use windows::Win32::Graphics::Gdi::CreateBitmap;
+    use windows::Win32::System::StationsAndDesktops::{
+        CreateDesktopW, DESKTOP_CONTROL_FLAGS, SetThreadDesktop,
+    };
     use windows::Win32::UI::Input::KeyboardAndMouse::SetActiveWindow;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateIconIndirect, CreateWindowExW, DestroyWindow, SW_SHOWNOACTIVATE, SetWindowTextW,
-        ShowWindow, WS_POPUP,
+        CreateIconIndirect, CreateWindowExW, DestroyWindow, SetWindowTextW, WS_POPUP, WS_VISIBLE,
     };
     use windows::core::{PCWSTR, w};
 
@@ -711,16 +714,20 @@ mod tests {
 
     #[test]
     fn a_bubble_does_not_stand_for_its_window_but_a_dialog_does() {
-        // Off the screen, and shown in a way that leaves the focus alone.
+        // On a desktop of its own, so it cannot take the focus of the user.
+        unsafe {
+            let (name, access) = (w!("touchpad-test"), GENERIC_ALL.0);
+            let flags = DESKTOP_CONTROL_FLAGS(0);
+            let desktop = CreateDesktopW(name, None, None, flags, access, None).unwrap();
+            SetThreadDesktop(desktop).unwrap();
+        }
         let window = |title: PCWSTR, owner: Option<HWND>| unsafe {
-            let (style, none) = (WS_POPUP, WINDOW_EX_STYLE(0));
+            let (style, none) = (WS_POPUP | WS_VISIBLE, WINDOW_EX_STYLE(0));
             let class = w!("Static");
-            let hwnd = CreateWindowExW(
-                none, class, title, style, -32000, -32000, 9, 9, owner, None, None, None,
+            CreateWindowExW(
+                none, class, title, style, 0, 0, 9, 9, owner, None, None, None,
             )
-            .unwrap();
-            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-            hwnd
+            .unwrap()
         };
         let main = window(w!("Main"), None);
         let popup = window(w!(""), Some(main));
