@@ -5,7 +5,8 @@ use std::ffi::OsString;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
-use std::slice;
+use std::time::{Duration, Instant};
+use std::{slice, thread};
 
 use windows::Win32::Foundation::{
     CloseHandle, HWND, LPARAM, PROPERTYKEY, RECT, RPC_E_CHANGED_MODE, SIZE, WPARAM,
@@ -23,7 +24,11 @@ use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
 };
 use windows::Win32::System::Threading::{
-    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    AttachThreadInput, GetCurrentThreadId, OpenProcess, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_MOVE, MOUSEINPUT, SendInput,
 };
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
 use windows::Win32::UI::Shell::{
@@ -35,9 +40,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetIconInfo, GetLastActivePopup, GetShellWindow, GetWindow, GetWindowDisplayAffinity,
     GetWindowLongW, GetWindowPlacement, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
     GetWindowThreadProcessId, HICON, ICON_BIG, ICON_SMALL2, ICONINFO, IsHungAppWindow, IsIconic,
-    IsWindow, IsWindowVisible, PrivateExtractIconsW, SMTO_ABORTIFHUNG, SendMessageTimeoutW,
-    WDA_NONE, WINDOWPLACEMENT, WM_GETICON, WPF_RESTORETOMAXIMIZED, WS_EX_APPWINDOW,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    IsWindow, IsWindowVisible, PrivateExtractIconsW, SMTO_ABORTIFHUNG, SW_RESTORE,
+    SendMessageTimeoutW, SetForegroundWindow, ShowWindowAsync, WDA_NONE, WINDOWPLACEMENT,
+    WM_GETICON, WPF_RESTORETOMAXIMIZED, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, GUID, HSTRING, PWSTR};
 
@@ -170,8 +175,71 @@ pub fn icon(window: &Window, size: u32) -> Option<Picture> {
 
 /// Brings a window to the front, and opens it again if it is minimized. Returns
 /// whether it is in front afterwards.
-pub fn activate(_window: &Window) -> bool {
-    false
+pub fn activate(window: &Window) -> bool {
+    let hwnd = window.hwnd();
+    if hwnd.is_invalid() || !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
+        return false;
+    }
+
+    // Activate an open dialog or popup owned by the window instead of the
+    // blocked owner underneath it.
+    let popup = unsafe { GetLastActivePopup(hwnd) };
+    let target = if !popup.is_invalid()
+        && unsafe { IsWindow(Some(popup)) }.as_bool()
+        && unsafe { IsWindowVisible(popup) }.as_bool()
+    {
+        popup
+    } else {
+        hwnd
+    };
+
+    // An empty mouse move makes this background process the one with the last
+    // input so Windows allows SetForegroundWindow without pressing any key.
+    let input = INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dwFlags: MOUSEEVENTF_MOVE,
+                ..Default::default()
+            },
+        },
+    };
+    unsafe { SendInput(&[input], size_of::<INPUT>() as i32) };
+
+    // ShowWindowAsync posts the restore message so it cannot block on a hung app.
+    if unsafe { IsIconic(hwnd) }.as_bool() {
+        let _ = unsafe { ShowWindowAsync(hwnd, SW_RESTORE) };
+    }
+    if target != hwnd && unsafe { IsIconic(target) }.as_bool() {
+        let _ = unsafe { ShowWindowAsync(target, SW_RESTORE) };
+    }
+    let _ = unsafe { SetForegroundWindow(target) };
+
+    if wait_for_front(hwnd, target, Duration::from_millis(100)) {
+        return true;
+    }
+
+    // Retry once by briefly attaching to the foreground thread, skipping the
+    // attach if either window is hung or was closed.
+    if !unsafe { IsWindow(Some(target)) }.as_bool() || unsafe { IsHungAppWindow(target) }.as_bool()
+    {
+        return false;
+    }
+    let front = unsafe { GetForegroundWindow() };
+    if !front.is_invalid() && unsafe { IsHungAppWindow(front) }.as_bool() {
+        return false;
+    }
+    let our_thread = unsafe { GetCurrentThreadId() };
+    let front_thread = if front.is_invalid() {
+        0
+    } else {
+        unsafe { GetWindowThreadProcessId(front, None) }
+    };
+    {
+        let _attach = ThreadAttach::new(our_thread, front_thread);
+        let _ = unsafe { SetForegroundWindow(target) };
+    }
+    wait_for_front(hwnd, target, Duration::from_millis(100))
 }
 
 struct EnumState {
@@ -1141,6 +1209,75 @@ fn shrink_premultiplied(
     })
 }
 
+struct ThreadAttach {
+    from: u32,
+    to: u32,
+    attached: bool,
+}
+
+impl ThreadAttach {
+    fn new(from: u32, to: u32) -> Self {
+        let attached = from != 0
+            && to != 0
+            && from != to
+            && unsafe { AttachThreadInput(from, to, true) }.as_bool();
+        Self { from, to, attached }
+    }
+}
+
+impl Drop for ThreadAttach {
+    fn drop(&mut self) {
+        if self.attached {
+            let _ = unsafe { AttachThreadInput(self.from, self.to, false) };
+        }
+    }
+}
+
+fn is_front_window(hwnd: HWND, target: HWND) -> bool {
+    let front = unsafe { GetForegroundWindow() };
+    if front.is_invalid() {
+        return false;
+    }
+    if front == target || front == hwnd {
+        return true;
+    }
+    let root = unsafe { GetAncestor(front, GA_ROOT) };
+    if root == target || root == hwnd {
+        return true;
+    }
+    let mut current = if !root.is_invalid() { root } else { front };
+    for _ in 0..64 {
+        let Ok(owner) = (unsafe { GetWindow(current, GW_OWNER) }) else {
+            break;
+        };
+        if owner.is_invalid() || owner == current {
+            break;
+        }
+        if owner == target || owner == hwnd {
+            return true;
+        }
+        current = owner;
+    }
+    false
+}
+
+fn wait_for_front(hwnd: HWND, target: HWND, limit: Duration) -> bool {
+    let deadline = Instant::now() + limit;
+    loop {
+        if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
+            return false;
+        }
+        if is_front_window(hwnd, target) {
+            return true;
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(5).min(deadline - now));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1477,5 +1614,18 @@ mod tests {
             unsafe { CoUninitialize() };
         });
         handle.join().unwrap();
+    }
+
+    #[test]
+    fn closed_window_returns_none_and_fails_activation() {
+        let closed = Window {
+            handle: 0,
+            title: "Closed".into(),
+            frame: RECT::default(),
+            minimized: false,
+        };
+        assert!(picture(&closed, (100, 100)).is_none());
+        assert!(icon(&closed, 64).is_none());
+        assert!(!activate(&closed));
     }
 }
