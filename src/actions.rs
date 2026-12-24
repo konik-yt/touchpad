@@ -100,6 +100,9 @@ impl Actions {
     }
 
     pub fn begin(&mut self, edge: Edge, edge_mm: f64, config: &Config) {
+        // A slide on a second touchpad can start before the first one ends, and
+        // the deck must not stay open.
+        self.cancel();
         let settings = config.edge(edge);
         let show = |source| self.bar.begin(edge, config.level_bar.then_some(source));
         let steps = Steps::new(STEP_MM);
