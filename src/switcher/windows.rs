@@ -146,9 +146,9 @@ pub fn activate(window: &Window) -> bool {
         return false;
     }
     // An open dialog blocks the window that owns it, so the dialog goes in front.
-    let popup = unsafe { GetLastActivePopup(hwnd) };
-    let popup_visible = unsafe { IsWindowVisible(popup) }.as_bool();
-    let target = if popup_visible { popup } else { hwnd };
+    let chain: Vec<HWND> = with_owners(last_popup(hwnd)).collect();
+    let on_top = chain.iter().copied().find(|&window| is_shown(window));
+    let target = on_top.filter(|_| chain.contains(&hwnd)).unwrap_or(hwnd);
 
     // Windows only lets the process with the last input change the window in
     // front. An empty mouse move makes that this process, without any key.
@@ -193,12 +193,10 @@ unsafe extern "system" fn collect(hwnd: HWND, list: LPARAM) -> BOOL {
     let windows = unsafe { &mut *(list.0 as *mut Vec<Window>) };
     let mut process = 0;
     unsafe { GetWindowThreadProcessId(hwnd, Some(&mut process)) };
-    let counts = unsafe { IsWindowVisible(hwnd) }.as_bool()
+    let counts = is_shown(hwnd)
         && process != std::process::id()
         && hwnd != unsafe { GetShellWindow() }
-        && in_alt_tab(ex_style(hwnd), representative(hwnd) == hwnd)
-        // Windows cloaks suspended apps and the windows of other desktops.
-        && dwm_attribute(hwnd, DWMWA_CLOAKED).unwrap_or(0u32) == 0;
+        && in_alt_tab(ex_style(hwnd), representative(hwnd) == hwnd);
     if counts && let Some(title) = title(hwnd) {
         let minimized = unsafe { IsIconic(hwnd) }.as_bool();
         windows.push(Window {
@@ -233,14 +231,24 @@ fn with_owners(hwnd: HWND) -> impl Iterator<Item = HWND> {
 /// dialogs: the last active popup of the root owner, or its first owner that can
 /// be listed. A bubble of a browser cannot, because it has no title.
 fn representative(hwnd: HWND) -> HWND {
-    let root = unsafe { GetAncestor(hwnd, GA_ROOTOWNER) };
-    with_owners(unsafe { GetLastActivePopup(root) })
+    with_owners(last_popup(hwnd))
         .find(|&window| {
-            unsafe { IsWindowVisible(window) }.as_bool()
-                && in_alt_tab(ex_style(window), true)
-                && title(window).is_some()
+            is_shown(window) && in_alt_tab(ex_style(window), true) && title(window).is_some()
         })
-        .unwrap_or(root)
+        .unwrap_or_else(|| unsafe { GetAncestor(hwnd, GA_ROOTOWNER) })
+}
+
+/// The last active window among all that belong together. Only the root owner
+/// knows it.
+fn last_popup(hwnd: HWND) -> HWND {
+    unsafe { GetLastActivePopup(GetAncestor(hwnd, GA_ROOTOWNER)) }
+}
+
+/// Whether a window is visible on this virtual desktop, or minimized.
+fn is_shown(hwnd: HWND) -> bool {
+    // Windows cloaks suspended apps and the windows of other desktops.
+    unsafe { IsWindowVisible(hwnd) }.as_bool()
+        && dwm_attribute(hwnd, DWMWA_CLOAKED).unwrap_or(0u32) == 0
 }
 
 fn ex_style(hwnd: HWND) -> u32 {
@@ -659,7 +667,8 @@ mod tests {
     use windows::Win32::Graphics::Gdi::CreateBitmap;
     use windows::Win32::UI::Input::KeyboardAndMouse::SetActiveWindow;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateIconIndirect, CreateWindowExW, DestroyWindow, SetWindowTextW, WS_POPUP, WS_VISIBLE,
+        CreateIconIndirect, CreateWindowExW, DestroyWindow, SW_SHOWNOACTIVATE, SetWindowTextW,
+        ShowWindow, WS_POPUP,
     };
     use windows::core::{PCWSTR, w};
 
@@ -702,18 +711,21 @@ mod tests {
 
     #[test]
     fn a_bubble_does_not_stand_for_its_window_but_a_dialog_does() {
-        // Off the screen, and only active for this thread.
+        // Off the screen, and shown in a way that leaves the focus alone.
         let window = |title: PCWSTR, owner: Option<HWND>| unsafe {
-            let (style, none) = (WS_POPUP | WS_VISIBLE, WINDOW_EX_STYLE(0));
+            let (style, none) = (WS_POPUP, WINDOW_EX_STYLE(0));
             let class = w!("Static");
-            CreateWindowExW(
+            let hwnd = CreateWindowExW(
                 none, class, title, style, -32000, -32000, 9, 9, owner, None, None, None,
             )
-            .unwrap()
+            .unwrap();
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            hwnd
         };
         let main = window(w!("Main"), None);
         let popup = window(w!(""), Some(main));
-        unsafe { SetActiveWindow(popup) }.unwrap();
+        // It returns the window that was active before, and there may be none.
+        let _ = unsafe { SetActiveWindow(popup) };
         assert_eq!(unsafe { GetLastActivePopup(main) }, popup);
         assert_eq!(representative(main), main);
         assert_eq!(representative(popup), main);
