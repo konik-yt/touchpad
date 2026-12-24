@@ -303,14 +303,16 @@ mod tests {
 
     #[test]
     fn video_speed_halves_every_7_mm_down_to_a_limit() {
-        for (from_edge, speed) in [
-            (23.0, 0.5),
-            (30.0, 0.25),
-            (51.0, 1.0 / 32.0),
-            (58.0, 1.0 / 32.0),
-            (500.0, 1.0 / 32.0),
-        ] {
-            assert_eq!(video_speed(from_edge, 8.0), speed, "{from_edge}");
+        for width in [3.0, 8.0, 30.0] {
+            for (beyond, speed) in [
+                (7.0, 0.5),
+                (14.0, 0.25),
+                (35.0, 1.0 / 32.0),
+                (500.0, 1.0 / 32.0),
+            ] {
+                let from_edge = width + 8.0 + beyond;
+                assert_eq!(video_speed(from_edge, width), speed, "{from_edge} {width}");
+            }
         }
         // It changes smoothly, not in steps.
         assert!((video_speed(19.5, 8.0) - 0.5_f64.sqrt()).abs() < 1e-9);
@@ -339,16 +341,16 @@ mod tests {
             (33.0, 49.0), // away from the edge
             (43.0, 49.0), // 10 mm at half speed
             (43.0, 42.0), // further away
-            (23.0, 42.0), // 20 mm back at a quarter of the speed
-            (23.0, 70.0), // back to the edge
-            (28.0, 70.0), // 5 mm at full speed
+            (31.0, 42.0), // 12 mm back at a quarter of the speed
+            (31.0, 70.0), // back to the edge
+            (36.0, 70.0), // 5 mm at full speed
         ] {
             let event = recognizer.update(&[Contact { id: 1, x, y }], false);
             if let Some(Event::Moved { mm, from_edge }) = event {
                 total += mm * video_speed(from_edge, 8.0);
             }
         }
-        assert_eq!(total, 10.0 + 5.0 - 5.0 + 5.0);
+        assert_eq!(total, 10.0 + 5.0 - 3.0 + 5.0);
     }
 
     #[test]
