@@ -19,9 +19,6 @@ const STAGGERED: f32 = 4.0;
 const PICTURE_FADE: f32 = 0.12;
 
 const LONGEST_STEP: f32 = 0.05;
-/// The spring is computed in pieces of this length, so that slow and fast
-/// screens show the same motion.
-const PIECE: f32 = 0.004;
 /// The spring that moves the deck to the chosen card. It is 95% there after 180 ms.
 const STIFFNESS: f64 = 26.0;
 /// How far the finger goes from the chosen card before the next one is chosen, in
@@ -266,8 +263,11 @@ impl Scene {
         self.leaving = Some((Leave::Switch, 0.0));
         // The card goes to the middle from the side where it is now, even if the
         // finger went around the deck to reach it.
-        if let Some(slot) = self.slots.get(self.hero) {
+        if let Some(slot) = self.slots.get(self.hero)
+            && self.target != slot.number
+        {
             self.target = slot.number;
+            self.speed = 0.0;
         }
     }
 
@@ -276,6 +276,8 @@ impl Scene {
         if self.leaving.is_none() {
             self.hero = 0;
             self.leaving = Some((Leave::Cancel, 0.0));
+            // The deck does not go on to a card that nobody wants now.
+            self.target = self.position.round() as i64;
         }
     }
 
@@ -290,10 +292,7 @@ impl Scene {
             }
             return;
         }
-        let pieces = (seconds / PIECE).ceil().max(1.0);
-        for _ in 0..pieces as usize {
-            self.follow(seconds / pieces);
-        }
+        self.follow(seconds);
         self.change_sides();
 
         self.opened = (self.opened + seconds).min(OPEN);
@@ -327,6 +326,7 @@ impl Scene {
         self.leaving.is_some()
             || self.opened < OPEN
             || self.position != self.target as f64
+            || self.speed != 0.0
             || !self.ripples.is_empty()
             || self
                 .slots
@@ -993,6 +993,27 @@ mod tests {
             }
             assert_eq!(scene.chosen(), expected, "{count} {drags:?}");
         }
+    }
+
+    #[test]
+    fn leaving_in_the_middle_of_a_glide_does_not_go_the_wrong_way() {
+        let mut cancelled = scene(2);
+        run(&mut cancelled, 0.5);
+        cancelled.drag(2.0);
+        run(&mut cancelled, 0.012);
+        cancelled.cancel();
+        run(&mut cancelled, CANCEL);
+        assert!(cancelled.position < 0.5, "{}", cancelled.position);
+
+        // The second card is still on the right when the finger lifts.
+        let mut switched = scene(2);
+        run(&mut switched, 0.5);
+        switched.drag(-0.7);
+        run(&mut switched, 0.028);
+        let start = switched.position;
+        switched.switch();
+        run(&mut switched, 0.02);
+        assert!(start < 0.0 && switched.position > start, "{start}");
     }
 
     #[test]

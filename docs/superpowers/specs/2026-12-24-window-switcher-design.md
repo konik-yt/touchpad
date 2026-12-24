@@ -61,7 +61,7 @@ A card without a picture shows the icon of the program on a dark surface. That h
 | `switcher/render.rs` | Direct3D 11 and DirectComposition. Shaders draw the round corners, shadows and dots, so there are no jagged edges and the cards keep their mip levels when small. |
 | `switcher/windows.rs` | The list of windows, their icons and pictures, and bringing one to the front. |
 
-The GPU parts are made when a finger lands on an edge that has this action, and freed after a minute without use. Without the action, the app never loads them.
+The GPU parts are made when a finger lands on an edge that has this action, and freed after 5 seconds without use, because they take more than 100 MB. Without the action, the app never loads them.
 
 Pictures come from worker threads, nearest card first. They are kept in memory only while the deck is open. The picture of the window in front is taken when the finger lands. If no slide follows, it is freed with the GPU parts.
 
