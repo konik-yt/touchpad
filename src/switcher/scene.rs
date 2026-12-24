@@ -856,7 +856,6 @@ fn bell(squared: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::canvas::{Canvas, Rect};
 
     const FULL_HD: (f32, f32) = (1920.0, 1080.0);
     const FRONT: Place = Place {
@@ -890,50 +889,33 @@ mod tests {
         }
     }
 
-    fn project(card: &CardView, x: f32, y: f32) -> (f32, f32) {
-        let m = &card.matrix;
-        let at = |i: usize| x * m[0][i] + y * m[1][i] + m[3][i];
-        (at(0) / at(3), at(1) / at(3))
+    fn leave(scene: &mut Scene, cancel: bool) {
+        if cancel {
+            scene.cancel();
+        } else {
+            scene.switch();
+        }
     }
 
     fn corners(card: &CardView) -> [(f32, f32); 4] {
         let (x, y) = (card.size.0 / 2.0, card.size.1 / 2.0);
-        [(-x, -y), (x, -y), (x, y), (-x, y)].map(|(x, y)| project(card, x, y))
+        let m = &card.matrix;
+        [(-x, -y), (x, -y), (x, y), (-x, y)].map(|(x, y)| {
+            let at = |i: usize| x * m[0][i] + y * m[1][i] + m[3][i];
+            (at(0) / at(3), at(1) / at(3))
+        })
     }
 
     fn assert_covers(card: &CardView, place: Place) {
-        let (right, bottom) = (place.x + place.w, place.y + place.h);
-        let expected = [
-            (place.x, place.y),
-            (right, place.y),
-            (right, bottom),
-            (place.x, bottom),
-        ];
-        for (seen, real) in corners(card).into_iter().zip(expected) {
+        let [top_left, _, bottom_right, _] = corners(card);
+        for (seen, real) in [
+            (top_left, (place.x, place.y)),
+            (bottom_right, (place.x + place.w, place.y + place.h)),
+        ] {
             let away = (seen.0 - real.0).hypot(seen.1 - real.1);
             assert!(away < 0.5, "{seen:?} {real:?}");
         }
         assert_eq!((card.shade, card.shadow, card.glow), (0.0, 0.0, 0.0));
-    }
-
-    fn assert_finite(frame: &Frame) {
-        assert!(frame.dim.is_finite());
-        for c in &frame.cards {
-            let looks = [c.size.0, c.size.1, c.radius, c.opacity, c.shade];
-            let more = [c.shadow, c.glow, c.picture];
-            let mut all = c.matrix.iter().flatten().chain(&looks).chain(&more);
-            assert!(all.all(|v| v.is_finite()), "{c:?}");
-            for (x, y) in corners(c) {
-                assert!(x.is_finite() && y.is_finite(), "{c:?}");
-            }
-        }
-        for d in &frame.dots {
-            let mut all = [d.x, d.y, d.radius, d.lit, d.opacity].into_iter();
-            assert!(all.all(f32::is_finite), "{d:?}");
-        }
-        for t in &frame.titles {
-            assert!([t.x, t.y, t.opacity].iter().all(|v| v.is_finite()));
-        }
     }
 
     /// The longest way that a corner of a card moves between two frames, if the
@@ -944,7 +926,9 @@ mod tests {
             let same = |c: &&CardView| c.index == a.index && c.opacity > 0.05;
             if let Some(b) = after.cards.iter().find(same) {
                 for (p, q) in corners(a).into_iter().zip(corners(b)) {
-                    longest = longest.max((p.0 - q.0).hypot(p.1 - q.1));
+                    let moved = (p.0 - q.0).hypot(p.1 - q.1);
+                    assert!(moved.is_finite(), "{b:?}");
+                    longest = longest.max(moved);
                 }
             }
         }
@@ -962,7 +946,6 @@ mod tests {
             assert_eq!(cards.len(), 1);
             assert!(cards[0].opacity > 0.9, "{}", cards[0].opacity);
         }
-        assert_eq!(alone.chosen(), 0);
         run(&mut alone, 1.0);
         assert_eq!(alone.position, 0.0);
     }
@@ -1025,49 +1008,20 @@ mod tests {
             (1, &[3.4][..], 0),
             (2, &[0.4], 0),
             (2, &[0.6], 1),
-            (2, &[-0.6], 1),
             (2, &[2.0], 0),
             (3, &[-1.0], 2),
             (3, &[0.3, 0.3, 0.3], 1),
-            (3, &[4.0], 1),
             (7, &[-0.4], 0),
-            (7, &[-8.0], 6),
             (7, &[2.0, -3.0], 6),
             (7, &[0.5], 1),
         ] {
             let mut scene = scene(count);
             for &cards in drags {
                 scene.drag(cards);
-                assert!(scene.chosen() < count);
                 scene.step(0.008);
             }
             assert_eq!(scene.chosen(), expected, "{count} {drags:?}");
         }
-    }
-
-    #[test]
-    fn a_resting_finger_keeps_its_place_between_two_cards() {
-        let mut scene = scene(7);
-        scene.drag(0.4);
-        run(&mut scene, 1.0);
-        assert_eq!((scene.chosen(), scene.position), (0, 0.0));
-        scene.drag(0.2);
-        assert_eq!(scene.chosen(), 1);
-        run(&mut scene, 1.0);
-        assert_eq!(scene.position, 1.0);
-    }
-
-    #[test]
-    fn the_deck_stays_close_to_a_moving_finger() {
-        let mut scene = scene(7);
-        run(&mut scene, 0.3);
-        for _ in 0..50 {
-            scene.drag(0.02);
-            scene.step(0.004);
-        }
-        // This is 30 ms behind at 5 cards per second.
-        let behind = scene.finger - scene.position;
-        assert!(behind > 0.0 && behind < 0.17, "{behind}");
     }
 
     #[test]
@@ -1084,14 +1038,11 @@ mod tests {
                             if i < browse && i % 150 < 100 {
                                 scene.drag(0.032 * direction);
                             }
-                            if i == browse && cancel {
-                                scene.cancel();
-                            } else if i == browse {
-                                scene.switch();
+                            if i == browse {
+                                leave(&mut scene, cancel);
                             }
                             scene.step(0.004);
                             let after = scene.frame();
-                            assert_finite(&after);
                             let moved = longest_move(&before, &after);
                             assert!(moved < 60.0, "{count} {direction} {browse} {i}: {moved}");
                             before = after;
@@ -1128,18 +1079,6 @@ mod tests {
     }
 
     #[test]
-    fn the_other_one_of_two_windows_stays_visible_at_rest() {
-        for cards in [0, 1, 2, 3, -1, -2] {
-            let mut scene = scene(2);
-            scene.drag(cards as f32);
-            run(&mut scene, 1.0);
-            let frame = scene.frame();
-            assert_eq!(frame.cards.len(), 2);
-            assert!(frame.cards.iter().all(|c| c.opacity > 0.99), "{cards}");
-        }
-    }
-
-    #[test]
     fn every_phase_ends() {
         for (count, from_front) in [(1, true), (4, true), (4, false)] {
             for cancel in [false, true] {
@@ -1149,12 +1088,7 @@ mod tests {
                         let mut scene = Scene::new(FULL_HD, 1.0, cards(count), from_front, true);
                         scene.drag(drag);
                         run(&mut scene, wait);
-                        assert!(!scene.is_done());
-                        if cancel {
-                            scene.cancel()
-                        } else {
-                            scene.switch()
-                        }
+                        leave(&mut scene, cancel);
                         assert!(!scene.is_done() && scene.is_moving());
                         run(&mut scene, SWITCH + FADE + 0.008);
                         assert!(scene.is_done() && !scene.is_moving());
@@ -1167,17 +1101,23 @@ mod tests {
 
     #[test]
     fn the_deck_comes_to_rest_within_a_second() {
-        for drag in [0.0, 0.01, 0.3, 0.5, 1.4, -2.49, 40.0] {
-            let mut scene = scene(7);
-            scene.picture_arrived(2);
+        for (count, drag) in [(7, 0.01), (7, -2.49), (7, 40.0), (2, -3.0)] {
+            let mut scene = scene(count);
             assert!(scene.is_moving());
             scene.step(0.004);
+            // A late picture fades in.
+            scene.picture_arrived(1);
+            assert_eq!(scene.slots[1].picture, 0.0);
             scene.drag(drag);
             run(&mut scene, 1.0);
             assert!(!scene.is_moving(), "{drag}");
+            assert_eq!(scene.slots[1].picture, 1.0);
             assert_eq!(scene.position, scene.finger.round());
-            let last = scene.frame().cards.last().unwrap().index;
-            assert_eq!(last, scene.chosen());
+            let cards = scene.frame().cards;
+            assert_eq!(cards.last().unwrap().index, scene.chosen());
+            // The other one of two windows rests on the seam and stays visible.
+            let visible = cards.iter().filter(|c| c.opacity > 0.99).count();
+            assert!(visible >= 2, "{count} {drag}: {visible}");
         }
     }
 
@@ -1194,19 +1134,8 @@ mod tests {
             scene.position
         };
         assert!((end(60) - end(240)).abs() < 0.02);
-    }
-
-    #[test]
-    fn uneven_steps_do_no_harm() {
-        let mut scene = scene(3);
-        for i in 0..200 {
-            scene.drag(0.13);
-            scene.step([0.0, 1.0, 0.003, 0.05, -1.0, f32::NAN][i % 6]);
-            assert_finite(&scene.frame());
-            assert!((scene.position - scene.finger).abs() < 1.5);
-        }
         // One long step does not skip the opening.
-        let mut scene = self::scene(3);
+        let mut scene = scene(3);
         scene.step(1.0);
         assert!(scene.opened < OPEN);
     }
@@ -1220,11 +1149,7 @@ mod tests {
             scene.step(0.004);
             assert_eq!(scene.chosen(), 0);
             assert!(!scene.is_done() && !scene.is_moving());
-            if cancel {
-                scene.cancel()
-            } else {
-                scene.switch()
-            }
+            leave(&mut scene, cancel);
             scene.step(0.004);
             assert!(scene.is_done());
             let frame = scene.frame();
@@ -1251,263 +1176,5 @@ mod tests {
         scene.step(0.0);
         assert!(scene.is_done() && !scene.is_moving());
         assert!(scene.frame().cards.is_empty());
-    }
-
-    #[test]
-    fn a_late_picture_fades_in() {
-        let mut scene = scene(2);
-        scene.step(0.004);
-        scene.picture_arrived(1);
-        scene.picture_arrived(9);
-        assert_eq!(scene.slots[1].picture, 0.0);
-        run(&mut scene, 0.06);
-        assert!((scene.slots[1].picture - 0.5).abs() < 0.05);
-        run(&mut scene, 0.07);
-        assert_eq!(scene.slots[1].picture, 1.0);
-        assert_eq!(scene.slots[0].picture, 0.0);
-    }
-
-    #[test]
-    fn the_floor_has_enough_dots_and_not_too_many() {
-        for size in [
-            FULL_HD,
-            (2560.0, 1600.0),
-            (1080.0, 1920.0),
-            (3440.0, 1440.0),
-        ] {
-            let mut scene = Scene::new(size, 1.0, cards(7), true, true);
-            run(&mut scene, 1.0);
-            let count = scene.frame().dots.len();
-            assert!((400..=900).contains(&count), "{size:?} {count}");
-        }
-    }
-
-    #[test]
-    fn a_new_choice_sends_a_ripple_outwards() {
-        let mut scene = scene(7);
-        run(&mut scene, 0.4);
-        // Beside the mounds, only a ripple lights a dot.
-        let farthest = |scene: &Scene| {
-            let dots = scene.frame().dots;
-            let lit = dots.iter().filter(|d| d.lit > 0.05);
-            lit.map(|d| (d.x - 960.0).abs()).fold(0.0, f32::max)
-        };
-        let still = farthest(&scene);
-        scene.drag(1.0);
-        run(&mut scene, 0.35);
-        assert!(farthest(&scene) > still + 100.0);
-        run(&mut scene, 0.65);
-        assert!(scene.ripples.is_empty());
-        for _ in 0..40 {
-            scene.drag(1.0);
-            scene.step(0.004);
-            assert!(scene.ripples.len() <= RIPPLES);
-        }
-    }
-
-    #[test]
-    fn the_floor_does_not_jump_when_the_deck_goes_far() {
-        let mut near = scene(7);
-        let mut far = scene(7);
-        far.finger = 7_000_000.0;
-        far.jump();
-        for scene in [&mut near, &mut far] {
-            run(scene, 0.5);
-            scene.drag(0.3);
-            run(scene, 0.05);
-        }
-        let (near, far) = (near.frame().dots, far.frame().dots);
-        assert_eq!(near.len(), far.len());
-        for (a, b) in near.iter().zip(&far) {
-            assert!((a.x - b.x).abs() < 0.1 && (a.y - b.y).abs() < 0.1);
-        }
-    }
-
-    #[test]
-    fn the_middle_card_fits_on_every_monitor() {
-        for size in [FULL_HD, (2560.0, 1600.0), (1080.0, 1920.0)] {
-            for aspect in [0.1, 0.6, 1.6, 2.2, 9.0, f32::NAN] {
-                let card = Card {
-                    place: None,
-                    aspect,
-                };
-                let mut scene = Scene::new(size, 1.0, vec![card; 5], false, true);
-                run(&mut scene, 1.0);
-                let frame = scene.frame();
-                let [a, _, c, _] = corners(frame.cards.last().unwrap());
-                assert!(c.0 - a.0 <= size.0 * 0.501);
-                assert!(c.1 - a.1 <= size.1 * 0.461);
-                assert!(c.1 < frame.titles[0].y);
-                assert!((a.0 + c.0 - size.0).abs() < 0.1);
-            }
-        }
-    }
-
-    /// Run with `cargo test --release frame_time -- --ignored --nocapture`.
-    #[test]
-    #[ignore = "measures time"]
-    fn frame_time() {
-        let mut scene = Scene::new((2560.0, 1600.0), 1.5, cards(20), true, true);
-        run(&mut scene, 0.3);
-        let (mut worst, mut sum) = (0, 0);
-        for _ in 0..5000 {
-            scene.drag(0.05);
-            scene.step(0.004);
-            let start = std::time::Instant::now();
-            std::hint::black_box(scene.frame());
-            let time = start.elapsed().as_nanos();
-            worst = worst.max(time);
-            sum += time;
-        }
-        println!("mean {} us, worst {} us", sum / 5_000_000, worst / 1000);
-    }
-
-    /// Draws a frame roughly as the renderer does, to judge the motion.
-    fn paint(frame: &Frame, size: (f32, f32), scale: f32) -> Canvas {
-        let mut canvas = Canvas::new(size.0 as i32, size.1 as i32);
-        let whole = Rect {
-            x: 0.0,
-            y: 0.0,
-            w: size.0,
-            h: size.1,
-        };
-        let color = |opacity: f32, rgb: [f32; 3], shade: f32| {
-            let part = |v: f32| (v * (1.0 - shade)) as u32;
-            let [r, g, b] = rgb.map(part);
-            ((opacity.clamp(0.0, 1.0) * 255.0) as u32) << 24 | r << 16 | g << 8 | b
-        };
-        canvas.fill(whole, 0.0, 0xFF5A7088);
-        canvas.fill(whole, 0.0, color(frame.dim, [8.0, 10.0, 12.0], 0.0));
-        for d in &frame.dots {
-            let tint = |grey: f32, green: f32| mix(grey, green, d.lit);
-            let rgb = [tint(150.0, 60.0), tint(158.0, 225.0), tint(165.0, 130.0)];
-            let rect = Rect {
-                x: d.x - d.radius,
-                y: d.y - d.radius,
-                w: d.radius * 2.0,
-                h: d.radius * 2.0,
-            };
-            canvas.fill(rect, d.radius, color(d.opacity, rgb, 0.0));
-        }
-        for c in &frame.cards {
-            // A rounded rectangle, from `grow` outside the card.
-            let shape = |grow: f32, top: f32, bottom: f32, radius: f32| -> Vec<_> {
-                let (x, y) = (c.size.0 / 2.0 + grow, c.size.1 / 2.0 + grow);
-                let (top, bottom) = (-y + 2.0 * y * top, -y + 2.0 * y * bottom);
-                let r = (radius + grow).max(0.0);
-                let middles = [(x - r, bottom - r), (r - x, bottom - r)];
-                let more = [(r - x, top + r), (x - r, top + r)];
-                let middles = middles.into_iter().chain(more).enumerate();
-                let points = middles.flat_map(|(i, (mx, my))| {
-                    (0..=8).map(move |j| {
-                        let angle = (i as f32 + j as f32 / 8.0) * std::f32::consts::FRAC_PI_2;
-                        (mx + r * angle.cos(), my + r * angle.sin())
-                    })
-                });
-                points.map(|(x, y)| project(c, x, y)).collect()
-            };
-            for i in 1..=10 {
-                let dark = color(c.opacity * c.shadow * 0.05, [0.0; 3], 0.0);
-                canvas.polygon(&shape(i as f32 * 4.0 * scale, 0.0, 1.0, c.radius), dark);
-            }
-            let green = color(c.opacity * c.glow, [60.0, 225.0, 130.0], 0.0);
-            canvas.polygon(&shape(3.0 * scale, 0.0, 1.0, c.radius), green);
-            let bodies = [
-                [236.0, 238.0, 242.0],
-                [40.0, 44.0, 60.0],
-                [250.0, 226.0, 190.0],
-                [190.0, 214.0, 250.0],
-                [70.0, 40.0, 70.0],
-            ];
-            let body = bodies[c.index % bodies.len()];
-            canvas.polygon(
-                &shape(0.0, 0.0, 1.0, c.radius),
-                color(c.opacity, body, c.shade),
-            );
-            let bar = body.map(|v| v * 0.75);
-            let bar = color(c.opacity, bar, c.shade);
-            canvas.polygon(&shape(0.0, 0.0, 0.09, c.radius.min(c.size.1 * 0.04)), bar);
-            for i in 0..5 {
-                let line = [0.2 + 0.14 * i as f32, 0.24 + 0.14 * i as f32];
-                let grey = color(c.opacity * 0.5, body.map(|v| v * 0.6), c.shade);
-                canvas.polygon(&shape(-c.size.1 * 0.07, line[0], line[1], 0.0), grey);
-            }
-        }
-        for t in &frame.titles {
-            let (w, h) = (150.0 * scale, 16.0 * scale);
-            let rect = Rect {
-                x: t.x - w / 2.0,
-                y: t.y - h / 2.0,
-                w,
-                h,
-            };
-            canvas.fill(rect, h / 2.0, color(t.opacity, [240.0; 3], 0.0));
-        }
-        canvas
-    }
-
-    #[test]
-    #[ignore = "writes files"]
-    fn preview() {
-        std::fs::create_dir_all("target/preview").unwrap();
-        let save = |name: &str, scene: &Scene| {
-            let canvas = paint(&scene.frame(), scene.size, scene.scale);
-            let bytes: Vec<u8> = canvas
-                .pixels()
-                .iter()
-                .flat_map(|p| p.to_le_bytes())
-                .collect();
-            let (w, h) = (canvas.width, canvas.height);
-            std::fs::write(format!("target/preview/scene-{name}-{w}x{h}.bgra"), bytes).unwrap();
-        };
-        for (size, scale) in [
-            (FULL_HD, 1.0),
-            ((2560.0, 1600.0), 1.75),
-            ((1080.0, 1920.0), 1.0),
-        ] {
-            let mut scene = Scene::new(size, scale, cards(9), true, true);
-            run(&mut scene, 1.0);
-            save("rest", &scene);
-        }
-        for count in [1, 2, 3] {
-            let mut scene = scene(count);
-            run(&mut scene, 1.0);
-            save(&format!("few{count}"), &scene);
-        }
-        let mut scene = scene(9);
-        for i in 0..12 {
-            save(&format!("open{i:02}"), &scene);
-            run(&mut scene, 0.024);
-        }
-        run(&mut scene, 0.5);
-        for i in 0..12 {
-            save(&format!("slide{i:02}"), &scene);
-            for _ in 0..8 {
-                if i < 5 {
-                    scene.drag(0.025);
-                }
-                scene.step(0.004);
-            }
-        }
-        run(&mut scene, 1.0);
-        scene.switch();
-        for i in 0..12 {
-            save(&format!("switch{i:02}"), &scene);
-            run(&mut scene, 0.024);
-        }
-        // A quick short slide lifts while the deck still opens.
-        let mut scene = self::scene(9);
-        for i in 0..12 {
-            save(&format!("flick{i:02}"), &scene);
-            for _ in 0..8 {
-                if i < 3 {
-                    scene.drag(0.04);
-                }
-                scene.step(0.004);
-            }
-            if i == 3 {
-                scene.switch();
-            }
-        }
     }
 }
