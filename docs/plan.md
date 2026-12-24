@@ -29,6 +29,7 @@ Every tap starts off, so an update changes nothing until the user chooses an act
 10. If several players are open, video seek controls the one that is playing. If none is playing, it controls the one Windows shows in its media popup.
 11. If no player shares its length with Windows, video seek sends one arrow key press per 8 mm to the active window. In a browser with no player, the video is still loading, so the slide waits for it and sends no keys.
 12. Previous or next track fires once per slide. If the player has no such track, a message says so. The key is still pressed, in case the player reports it wrongly.
+13. Windows shows a deck of the open windows in Alt+Tab order, advancing one card every 10 mm. Lifting the finger brings the chosen window to the front, and cancelling leaves the windows as they are.
 
 ## Tap rules
 
@@ -47,7 +48,7 @@ A click can arrive just before the report of the lift, or only after the next fi
 - Each edge has an action, sensitivity, strip width and direction.
 - Each edge and corner has a tap action.
 - Each program can change these for its own edges and corners. It changes only what it sets, and the rest follows the normal setup, so a later change of the normal setup reaches it.
-- The actions are volume, brightness, video seek, previous or next track, scroll, zoom, a custom pair of keyboard shortcuts, and off.
+- The actions are volume, brightness, video seek, previous or next track, scroll, zoom, a custom pair of keyboard shortcuts, windows, and off.
 - Brightness can control the laptop screen, the external monitor or both. The default is the laptop screen. If no laptop screen is active, the app uses the external monitor.
 - The level bar can be turned off.
 - Each program can also turn gestures off. The list of programs starts empty, and an old `disabled_apps` list still works.
@@ -87,6 +88,7 @@ The track action shows no level. It shows "No next track" or "No previous track"
 | External brightness | DDC/CI, on another thread, at a lower rate. |
 | Slow devices | Each thread keeps only the newest level and skips older ones, so a slow monitor cannot delay the gesture. |
 | Keys, scroll and zoom | The Windows SendInput call. |
+| Window switcher | Direct3D 11 and DirectComposition on its own thread. GPU resources are created only when a finger lands on an edge with this action, and freed after a minute without use. |
 | Programs | The program in front is found by its file name and the product name in its version information, when a finger lands. The changes of that program are merged into a full set of settings, so the recognizer and the actions never know about programs. |
 | Settings window | A separate process started from the same `.exe`. Closing it frees its memory. |
 | Saved settings | A text file in `%APPDATA%\touchpad`. |
@@ -150,6 +152,8 @@ Done when the downloaded `.exe` runs on this laptop and the speed limits pass ag
 ## Known limits
 
 - Gestures may not work while an app running as administrator is in front.
+- The window switcher does not show windows on other virtual desktops.
+- Windows of programs that run as administrator may show only their icon in the window switcher.
 - A tap within 12 mm of an edge or corner that has a tap action no longer clicks.
 - A click from a separate mouse while a finger can still tap an action, or within 150 ms after such a tap, is taken for the tap's click and lost.
 - The tap numbers come from one person and one touchpad, and real typing is not tested yet.

@@ -13,7 +13,7 @@ Slide one finger along an edge of your laptop's touchpad to change the volume, t
 | Bottom | Position in the video that is playing. Right goes forward, and the full edge covers the whole video. |
 | Top | Off. You can choose an action for it in Settings. |
 
-Each of the four edges can also scroll, zoom, change the track, press your own keyboard shortcuts, or do nothing. Taps do nothing until you choose an action for them, so they click as before.
+Each of the four edges can also scroll, zoom, change the track, press your own keyboard shortcuts, switch windows, or do nothing. Taps do nothing until you choose an action for them, so they click as before.
 
 ## Install
 
@@ -39,6 +39,15 @@ Click the taskbar icon and choose Settings to change:
 - the level bar on the screen, and starting with Windows
 
 Changes work on the next touch. The settings are saved in `%APPDATA%\touchpad\config.toml`, which you can also edit by hand.
+
+### Switching windows
+
+Choose Windows for an edge in settings to switch between open windows.
+
+- Slide along the edge to move through the deck of open windows, in the order of Alt+Tab.
+- Lift the finger to bring the chosen window to the front.
+- A second finger or a held mouse button cancels, and so does pausing the app. The window in front then stays there.
+- Minimized windows show their program icon in the deck and open again if you choose them.
 
 ### Taps
 

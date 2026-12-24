@@ -50,6 +50,11 @@ pub struct Switcher {
 }
 
 impl Switcher {
+    /// Starts the thread. It makes nothing for the GPU yet.
+    pub fn spawn() -> Self {
+        Self::spawn_at(None)
+    }
+
     /// Like `spawn`, but always on the screen that has this point.
     pub(super) fn spawn_at(point: Option<(i32, i32)>) -> Self {
         let (commands, received) = mpsc::channel();

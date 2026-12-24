@@ -190,7 +190,8 @@ impl App {
             let Some(touches) = self.pads[index].touchpad.read(report) else {
                 continue;
             };
-            if !touches.fingers.is_empty() && self.pads[index].recognizer.is_idle() {
+            let first = !touches.fingers.is_empty() && self.pads[index].recognizer.is_idle();
+            if first {
                 self.on_touch(index);
             }
             let stopped = self.disabled_here || self.tray.is_paused();
@@ -198,6 +199,10 @@ impl App {
             let recognizer = &mut self.pads[index].recognizer;
             if let Some(event) = recognizer.update(&touches.fingers, stopped || held) {
                 self.on_event(event, index, received);
+            }
+            if first {
+                let edges = self.pads[index].recognizer.pending_edges();
+                self.actions.prepare(&self.here, edges);
             }
             if let Some(spot) = self.tap(index, &touches, stopped, held, received) {
                 self.actions.tap(spot, &self.here);
@@ -320,7 +325,11 @@ impl App {
             Event::Ended | Event::Cancelled => {
                 self.sliding = false;
                 self.freeze = None;
-                self.actions.end();
+                if event == Event::Ended {
+                    self.actions.end();
+                } else {
+                    self.actions.cancel();
+                }
                 let _ = unsafe { KillTimer(Some(self.window), WATCHDOG) };
                 println!(
                     "Slide {}. Slowest touch update so far: {:.2} ms",
@@ -364,7 +373,7 @@ impl App {
                 for pad in &mut self.pads {
                     pad.recognizer.cancel();
                 }
-                self.actions.end();
+                self.actions.cancel();
                 let _ = unsafe { KillTimer(Some(self.window), WATCHDOG) };
                 if paused {
                     println!("Paused during a slide, so the slide was cancelled.");

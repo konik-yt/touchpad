@@ -59,11 +59,12 @@ pub enum Action {
     Scroll,
     Zoom,
     Shortcuts,
+    Windows,
     Off,
 }
 
 impl Action {
-    pub const ALL: [Action; 8] = [
+    pub const ALL: [Action; 9] = [
         Action::Volume,
         Action::Brightness,
         Action::VideoSeek,
@@ -71,6 +72,7 @@ impl Action {
         Action::Scroll,
         Action::Zoom,
         Action::Shortcuts,
+        Action::Windows,
         Action::Off,
     ];
 
@@ -83,6 +85,7 @@ impl Action {
             Action::Scroll => "scroll",
             Action::Zoom => "zoom",
             Action::Shortcuts => "shortcuts",
+            Action::Windows => "windows",
             Action::Off => "off",
         }
     }
