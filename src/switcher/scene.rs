@@ -33,6 +33,9 @@ const PULL: f32 = 16.0;
 const RELEASE: f32 = 30.0;
 /// A finger that trembles by less than this many cards counts as resting.
 const TREMBLE: f64 = 0.02;
+/// How far a card that is alone can be pulled, in cards. There is no other window
+/// to go to, so it comes back when the finger rests.
+const ALONE: f64 = 0.2;
 
 /// How far past the seam a card goes before it changes sides. Two windows need
 /// this, because the other card rests exactly on the seam.
@@ -57,13 +60,13 @@ const FLOOR: f32 = 0.4;
 const TITLE_GAP: f32 = 0.044;
 const TITLE_SLIDE: f32 = 0.06;
 const DOT_SPACING: f32 = 0.079;
-const DOT_RADIUS: f32 = 0.0031;
+const DOT_RADIUS: f32 = 0.0042;
 const RISE: f32 = 0.056;
 
 /// The deck moves the floor by this many dots for each card. It is a whole
 /// number, so the floor looks the same whenever a card is in the middle.
 const SCROLL: f64 = 2.0;
-const DIM: f32 = 0.78;
+const DIM: f32 = 0.86;
 
 const RIPPLES: usize = 8;
 const RIPPLE_LIFE: f32 = 0.75;
@@ -243,6 +246,9 @@ impl Scene {
             return;
         }
         self.finger += f64::from(cards);
+        if self.slots.len() == 1 {
+            self.finger = self.finger.clamp(-ALONE, ALONE);
+        }
         if (self.finger - self.anchor).abs() > TREMBLE {
             self.anchor = self.finger;
             self.resting = 0.0;
@@ -478,7 +484,13 @@ impl Scene {
         let count = self.slots.len();
         let last = (count / 2) as f32;
         let seam = count as f32 / 2.0 + PAST_SEAM as f32;
-        let opacity = fall(far, 2.5, 4.5) * fall(far, last, seam) * smooth(slot.reveal);
+        // A card that is alone never changes sides, so it does not fade there.
+        let side = if self.slots.len() == 1 {
+            1.0
+        } else {
+            fall(far, last, seam)
+        };
+        let opacity = fall(far, 2.5, 4.5) * side * smooth(slot.reveal);
         Pose {
             x: aside * room + offset * self.unit * 0.19,
             y: self.unit * EYE,
@@ -937,6 +949,22 @@ mod tests {
             }
         }
         longest
+    }
+
+    #[test]
+    fn a_card_that_is_alone_comes_back() {
+        let mut alone = scene(1);
+        run(&mut alone, 0.5);
+        for _ in 0..50 {
+            alone.drag(0.1);
+            alone.step(0.008);
+            let cards = alone.frame().cards;
+            assert_eq!(cards.len(), 1);
+            assert!(cards[0].opacity > 0.9, "{}", cards[0].opacity);
+        }
+        assert_eq!(alone.chosen(), 0);
+        run(&mut alone, 1.0);
+        assert_eq!(alone.position, 0.0);
     }
 
     #[test]
