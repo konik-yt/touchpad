@@ -23,9 +23,10 @@ use crate::theme;
 
 /// Wakes the thread after a command or a picture was sent.
 const WM_WAKE: u32 = WM_APP;
-/// Frees the GPU parts after a while without use.
+/// Frees the GPU parts after a while without use. They take more than 100 MB, and
+/// about 85 ms to make when a finger lands on the edge.
 const FREE_TIMER: usize = 1;
-const FREE_MS: u32 = 60_000;
+const FREE_MS: u32 = 5_000;
 
 /// How long the first frame waits for the picture of the window in front.
 /// Without it, a card with an icon would cover the window for a moment.
