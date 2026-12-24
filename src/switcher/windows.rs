@@ -22,7 +22,7 @@ use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_MOVE, MOUSEINPUT, SendInput,
+    INPUT, INPUT_0, INPUT_MOUSE, IsWindowEnabled, MOUSEEVENTF_MOVE, MOUSEINPUT, SendInput,
 };
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
 use windows::Win32::UI::Shell::{
@@ -146,9 +146,12 @@ pub fn activate(window: &Window) -> bool {
         return false;
     }
     // An open dialog blocks the window that owns it, so the dialog goes in front.
-    let chain: Vec<HWND> = with_owners(last_popup(hwnd)).collect();
-    let on_top = chain.iter().copied().find(|&window| is_shown(window));
-    let target = on_top.filter(|_| chain.contains(&hwnd)).unwrap_or(hwnd);
+    // Other popups, such as a search box, leave the window enabled.
+    let is_blocked = !unsafe { IsWindowEnabled(hwnd) }.as_bool();
+    let dialog = with_owners(last_popup(hwnd))
+        .take_while(|&window| window != hwnd)
+        .find(|&window| is_blocked && is_shown(window));
+    let target = dialog.unwrap_or(hwnd);
 
     // Windows only lets the process with the last input change the window in
     // front. An empty mouse move makes that this process, without any key.
@@ -667,7 +670,7 @@ mod tests {
     use windows::Win32::Foundation::GENERIC_ALL;
     use windows::Win32::Graphics::Gdi::CreateBitmap;
     use windows::Win32::System::StationsAndDesktops::{
-        CreateDesktopW, DESKTOP_CONTROL_FLAGS, SetThreadDesktop,
+        CloseDesktop, CreateDesktopW, DESKTOP_CONTROL_FLAGS, HDESK, SetThreadDesktop,
     };
     use windows::Win32::UI::Input::KeyboardAndMouse::SetActiveWindow;
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -714,13 +717,22 @@ mod tests {
 
     #[test]
     fn a_bubble_does_not_stand_for_its_window_but_a_dialog_does() {
-        // On a desktop of its own, so it cannot take the focus of the user.
-        unsafe {
-            let (name, access) = (w!("touchpad-test"), GENERIC_ALL.0);
-            let flags = DESKTOP_CONTROL_FLAGS(0);
-            let desktop = CreateDesktopW(name, None, None, flags, access, None).unwrap();
-            SetThreadDesktop(desktop).unwrap();
-        }
+        // On a desktop and a thread of its own, so it cannot take the focus of the
+        // user or disturb another test.
+        let name = HSTRING::from(format!("touchpad-test-{}", std::process::id()));
+        let flags = DESKTOP_CONTROL_FLAGS(0);
+        let desktop = unsafe { CreateDesktopW(&name, None, None, flags, GENERIC_ALL.0, None) };
+        let desktop = desktop.unwrap().0 as isize;
+        let result = thread::spawn(move || {
+            unsafe { SetThreadDesktop(HDESK(desktop as _)) }.unwrap();
+            check_bubble_and_dialog();
+        })
+        .join();
+        let _ = unsafe { CloseDesktop(HDESK(desktop as _)) };
+        result.unwrap();
+    }
+
+    fn check_bubble_and_dialog() {
         let window = |title: PCWSTR, owner: Option<HWND>| unsafe {
             let (style, none) = (WS_POPUP | WS_VISIBLE, WINDOW_EX_STYLE(0));
             let class = w!("Static");
