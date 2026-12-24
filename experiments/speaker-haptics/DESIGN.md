@@ -41,7 +41,7 @@ first_sample_unix, glitches (count of underruns), mic_first_sample_unix (or null
 ```
 python lab.py phone  --url http://PHONE     check the phone and measure its real sampling rate
 python lab.py sweep  --url http://PHONE     silence, then an 80 to 400 Hz sweep, twice, then the plot
-python lab.py ladder --url http://PHONE --freq F
+python lab.py ladder --freq F [--url http://PHONE]
 python lab.py blind  --pulse FILE --trials 20 --pass-score K [--control]
 python lab.py report RUN...
 ```
@@ -54,7 +54,7 @@ python lab.py report RUN...
 - The sweep starts at -40 dBFS. `--level` changes it. No command plays above -6 dBFS.
 - A pulse is a sine at F under a raised cosine window, 10, 15 or 20 ms long. It starts and ends at zero.
 - The ladder goes up 3 dB at a time from -40 dBFS. It plays 20 pulses, 250 ms apart, per step. It stops when a key says it rattles, when the microphone finds new broadband noise, or when a step adds less than 1 dB of movement. If the phone cannot measure F it says that the movement check is off.
-- The blind test has two intervals in each trial, marked 1 and 2 on the screen. One holds the pulse, picked with `secrets`. The answers get no feedback. The key is hidden until the end: the script prints only a SHA-256 of the key and a salt at the start, and saves the key when the last answer is in. It then gives the score and the one-sided binomial chance of that score or better by guessing.
+- The blind test has two intervals in each trial, marked 1 and 2 on the screen. One holds the pulse, picked with `secrets`. The answers get no feedback. The key is hidden until the end: the script prints only a SHA-256 of a salt and the key at the start, and shows both when the last answer is in. It then gives the score and the one-sided binomial chance of that score or better by guessing.
 - `--control` is the same test with the finger lifted off the touchpad. If the control passes too, the pulse was heard and not felt.
 
 ## Decisions made before any test
