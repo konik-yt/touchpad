@@ -58,7 +58,6 @@ struct Overlay {
 
 impl Screen {
     pub fn new(gpu: &Gpu, window: Option<HWND>, size: (u32, u32)) -> Result<Self> {
-        let size = at_least_one(size);
         let place = match window {
             Some(window) => Place::Window(Overlay::new(gpu, window, size)?),
             None => Place::Memory(texture(gpu, size, D3D11_USAGE_DEFAULT)?),
@@ -75,10 +74,6 @@ impl Screen {
     }
 
     pub fn resize(&mut self, gpu: &Gpu, size: (u32, u32)) -> Result<()> {
-        let size = at_least_one(size);
-        if size == self.size {
-            return Ok(());
-        }
         // The buffers can only change when nothing uses them.
         self.view = None;
         unsafe {
@@ -138,20 +133,17 @@ impl Screen {
         }
     }
 
-    /// Copies the last frame that was shown.
+    /// Copies the last frame out of the memory.
     #[cfg(test)]
     pub fn read(&self, gpu: &Gpu) -> Result<Picture> {
         let (width, height) = self.size;
-        let frame = match &self.place {
-            Place::Memory(memory) => memory.clone(),
-            // Showing a frame puts its buffer behind the other one, and its
-            // pixels stay there until then.
-            Place::Window(overlay) => unsafe { overlay.swap_chain.GetBuffer(BUFFERS - 1)? },
+        let Place::Memory(frame) = &self.place else {
+            unreachable!("tests draw into memory");
         };
         let copy = texture(gpu, self.size, D3D11_USAGE_STAGING)?;
         let mut pixels = Vec::with_capacity(width as usize * height as usize);
         unsafe {
-            gpu.context.CopyResource(&copy, &frame);
+            gpu.context.CopyResource(&copy, frame);
             let mut memory = D3D11_MAPPED_SUBRESOURCE::default();
             gpu.context
                 .Map(&copy, 0, D3D11_MAP_READ, 0, Some(&mut memory))?;
@@ -169,9 +161,6 @@ impl Screen {
     }
 }
 
-/// One frame is on the screen while the GPU draws the next.
-const BUFFERS: u32 = 2;
-
 impl Overlay {
     fn new(gpu: &Gpu, window: HWND, (width, height): (u32, u32)) -> Result<Self> {
         let description = DXGI_SWAP_CHAIN_DESC1 {
@@ -183,9 +172,9 @@ impl Overlay {
                 Quality: 0,
             },
             BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
-            BufferCount: BUFFERS,
+            // One frame is on the screen while the GPU draws the next.
+            BufferCount: 2,
             Scaling: DXGI_SCALING_STRETCH,
-            // Unlike the discarding kind, this keeps the last frame for `read`.
             SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
             AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
             Flags: DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT.0 as u32,
@@ -230,10 +219,6 @@ fn composition(device: &IDXGIDevice) -> Result<IDCompositionDevice> {
         .ok()?;
         made(composition)
     }
-}
-
-fn at_least_one((width, height): (u32, u32)) -> (u32, u32) {
-    (width.max(1), height.max(1))
 }
 
 /// Memory for one frame, to draw into or to read from.
