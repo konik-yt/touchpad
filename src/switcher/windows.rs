@@ -33,11 +33,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GetAncestor, GetClassLongPtrW, GetForegroundWindow, GetIconInfo,
     GetLastActivePopup, GetShellWindow, GetWindow, GetWindowDisplayAffinity, GetWindowLongW,
     GetWindowPlacement, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
-    GetWindowThreadProcessId, HICON, ICON_BIG, ICON_SMALL2, ICONINFO, IsHungAppWindow, IsIconic,
-    IsWindow, IsWindowVisible, PrivateExtractIconsW, SMTO_ABORTIFHUNG, SW_RESTORE,
-    SendMessageTimeoutW, SetForegroundWindow, ShowWindowAsync, WDA_NONE, WINDOW_EX_STYLE,
-    WINDOWPLACEMENT, WM_GETICON, WPF_RESTORETOMAXIMIZED, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW,
+    GetWindowThreadProcessId, HICON, ICON_BIG, ICON_SMALL2, ICONINFO, IsIconic, IsWindow,
+    IsWindowVisible, PrivateExtractIconsW, SMTO_ABORTIFHUNG, SW_RESTORE, SendMessageTimeoutW,
+    SetForegroundWindow, ShowWindowAsync, WDA_NONE, WINDOW_EX_STYLE, WINDOWPLACEMENT, WM_GETICON,
+    WM_NULL, WPF_RESTORETOMAXIMIZED, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, GUID, HSTRING, Owned};
 
@@ -93,8 +92,8 @@ pub fn in_front(windows: &[Window]) -> Option<usize> {
 /// `None` if the window is minimized, hangs, protects its content or is empty.
 pub fn picture(window: &Window, limit: (u32, u32)) -> Option<Picture> {
     let hwnd = window.hwnd();
-    // PrintWindow would wait for a window that hangs.
-    if unsafe { IsHungAppWindow(hwnd).as_bool() || IsIconic(hwnd).as_bool() } {
+    // PrintWindow would wait for a window that hangs, so it has to answer first.
+    if unsafe { IsIconic(hwnd) }.as_bool() || ask(hwnd, WM_NULL, 0).is_none() {
         return None;
     }
     let mut protection = 0;
@@ -544,28 +543,30 @@ fn bitmap_size(bitmap: HBITMAP) -> (u32, u32) {
     (info.bmWidth as u32, info.bmHeight as u32)
 }
 
+/// Sends a message to a window. `None` if the program does not answer in time.
+fn ask(hwnd: HWND, message: u32, value: u32) -> Option<usize> {
+    const LIMIT_MS: u32 = 50;
+    let (value, mut answer) = (WPARAM(value as usize), 0);
+    let answered = unsafe {
+        SendMessageTimeoutW(
+            hwnd,
+            message,
+            value,
+            LPARAM(0),
+            SMTO_ABORTIFHUNG,
+            LIMIT_MS,
+            Some(&mut answer),
+        )
+    };
+    (answered.0 != 0).then_some(answer)
+}
+
 /// The widest icon that the window or its class has, and its width. The icon
 /// belongs to the window.
 fn own_icon(hwnd: HWND) -> Option<(HICON, u32)> {
-    let ask = |kind: u32| {
-        let mut icon = 0;
-        let kind = WPARAM(kind as usize);
-        // The time limit is for a program that hangs.
-        unsafe {
-            SendMessageTimeoutW(
-                hwnd,
-                WM_GETICON,
-                kind,
-                LPARAM(0),
-                SMTO_ABORTIFHUNG,
-                50,
-                Some(&mut icon),
-            )
-        };
-        icon
-    };
+    let own = |kind| ask(hwnd, WM_GETICON, kind).unwrap_or(0);
     let class = unsafe { GetClassLongPtrW(hwnd, GCLP_HICON) };
-    [class, ask(ICON_SMALL2), ask(ICON_BIG)]
+    [class, own(ICON_SMALL2), own(ICON_BIG)]
         .into_iter()
         .filter(|&icon| icon != 0)
         .map(|icon| HICON(icon as _))
