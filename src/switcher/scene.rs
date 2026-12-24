@@ -139,10 +139,8 @@ enum Leave {
 }
 
 /// The dots that stand up under a card.
-#[derive(Clone, Copy)]
 struct Mound {
     x: f32,
-    z: f32,
     width: f32,
     strength: f32,
 }
@@ -156,7 +154,8 @@ pub struct Scene {
     /// The point of the overlay that the eye looks at. The horizon is there.
     eye: (f32, f32),
     slots: Vec<Slot>,
-    from_front: bool,
+    /// The place of the window in front, if the deck starts there.
+    front: Option<Place>,
     animate: bool,
 
     /// Where the finger is, in cards.
@@ -195,12 +194,9 @@ impl Scene {
         let unit = size.1.min(size.0 * 0.625);
         let tallest = (size.1 * CARD_HEIGHT).min(unit * 0.5);
         let count = cards.len();
+        let front = cards.first().and_then(|card| card.place);
         let slots = cards.into_iter().enumerate().map(|(index, card)| {
-            let aspect = if card.aspect.is_finite() {
-                card.aspect.clamp(0.6, 2.2)
-            } else {
-                1.6
-            };
+            let aspect = card.aspect.clamp(0.6, 2.2);
             let width = (tallest * aspect).min(size.0 * CARD_WIDTH);
             let number = if index > count / 2 {
                 index as i64 - count as i64
@@ -223,7 +219,7 @@ impl Scene {
             unit,
             eye: (size.0 / 2.0, size.1 * DECK_Y - unit * EYE),
             slots: slots.collect(),
-            from_front,
+            front: front.filter(|_| from_front),
             animate,
             finger: 0.0,
             anchor: 0.0,
@@ -242,7 +238,7 @@ impl Scene {
 
     /// Moves the deck by a number of cards. Positive goes to the next window.
     pub fn drag(&mut self, cards: f32) {
-        if self.leaving.is_some() || self.slots.is_empty() || !cards.is_finite() {
+        if self.leaving.is_some() {
             return;
         }
         self.finger += f64::from(cards);
@@ -300,11 +296,7 @@ impl Scene {
     /// Moves time forward.
     pub fn step(&mut self, seconds: f32) {
         self.started = true;
-        let seconds = if seconds.is_nan() {
-            0.0
-        } else {
-            seconds.clamp(0.0, LONGEST_STEP)
-        };
+        let seconds = seconds.min(LONGEST_STEP);
         if !self.animate {
             self.jump();
             if let Some((leave, time)) = &mut self.leaving {
@@ -480,15 +472,15 @@ impl Scene {
         // Quick movement makes the cards swing behind like signs on hinges.
         let swing = 0.16 * (self.speed as f32 * 0.07).tanh();
 
-        // A card is gone before it reaches the seam and changes sides.
-        let count = self.slots.len();
-        let last = (count / 2) as f32;
-        let seam = count as f32 / 2.0 + PAST_SEAM as f32;
-        // A card that is alone never changes sides, so it does not fade there.
-        let side = if self.slots.len() == 1 {
-            1.0
-        } else {
-            fall(far, last, seam)
+        // A card is gone before it reaches the seam and changes sides. A card that
+        // is alone never does that.
+        let side = match self.slots.len() {
+            1 => 1.0,
+            count => fall(
+                far,
+                (count / 2) as f32,
+                count as f32 / 2.0 + PAST_SEAM as f32,
+            ),
         };
         let opacity = fall(far, 2.5, 4.5) * side * smooth(slot.reveal);
         Pose {
@@ -523,19 +515,16 @@ impl Scene {
         }
     }
 
-    /// The place of the window in front, if the deck starts there.
-    fn front(&self) -> Option<Place> {
-        self.slots[0].place.filter(|_| self.from_front)
-    }
-
     /// The pose while the deck opens and after that.
     fn open_pose(&self, index: usize) -> Pose {
         let deck = self.deck_pose(index);
         if self.opened >= OPEN {
             return deck;
         }
-        let Some(front) = self.front() else {
-            let share = self.fan_out(index);
+        // How far this card has come out. The nearest go first.
+        let delay = self.slots[index].rank.min(STAGGERED) * STAGGER;
+        let share = ease((self.opened - delay) / (OPEN - STAGGERED * STAGGER));
+        let Some(front) = self.front else {
             return Pose {
                 y: deck.y + self.unit * 0.14 * (1.0 - share),
                 z: deck.z + self.unit * 0.25 * (1.0 - share),
@@ -548,15 +537,13 @@ impl Scene {
         if index == 0 {
             // The opacity goes first. The card can already change sides while the
             // deck opens, and has to be able to vanish for that.
-            let pose = real.blend(deck, open);
             return Pose {
                 opacity: mix(1.0, deck.opacity, smooth(open * 5.0)),
-                ..pose
+                ..real.blend(deck, open)
             };
         }
         // The other cards start behind the first one, small enough to be hidden.
         // They come from the middle even if the first card is already leaving it.
-        let share = self.fan_out(index);
         let middle = Pose {
             x: 0.0,
             y: self.unit * EYE,
@@ -579,57 +566,42 @@ impl Scene {
             glow: 0.0,
             ..deck
         };
-        let pose = start.blend(deck, share);
         Pose {
             opacity: deck.opacity * smooth(share * 4.0),
-            ..pose
+            ..start.blend(deck, share)
         }
-    }
-
-    /// How far a card has come out while the deck opens. The nearest go first.
-    fn fan_out(&self, index: usize) -> f32 {
-        let delay = self.slots[index].rank.min(STAGGERED) * STAGGER;
-        ease((self.opened - delay) / (OPEN - STAGGERED * STAGGER))
     }
 
     fn pose(&self, index: usize) -> Pose {
-        let open = self.open_pose(index);
+        let mut pose = self.open_pose(index);
         let Some((leave, time)) = self.leaving else {
-            return open;
+            return pose;
         };
         let share = ease(time / travel(leave));
+        let is_hero = index == self.hero;
         let goal = match leave {
             Leave::Switch => self.slots[self.hero].place,
-            Leave::Cancel => self.front(),
+            Leave::Cancel => self.front,
         };
-        match goal {
-            Some(place) if index == self.hero => {
-                let pose = open.blend(self.real_pose(place), share);
-                let after = (time - travel(leave)) / FADE;
-                Pose {
-                    opacity: pose.opacity * (1.0 - smooth(after)),
-                    ..pose
-                }
-            }
-            // A window without a place comes closer and fades.
-            None if index == self.hero && leave == Leave::Switch => {
-                let grow = 1.0 + 0.14 * share;
-                Pose {
-                    size: (open.size.0 * grow, open.size.1 * grow),
-                    opacity: open.opacity * fall(time / SWITCH, 0.25, 1.0),
-                    shadow: open.shadow * (1.0 - share),
-                    glow: open.glow * (1.0 - share),
-                    ..open
-                }
-            }
-            _ => Pose {
-                z: open.z + self.unit * 0.5 * share,
-                opacity: open.opacity * (1.0 - smooth(share * 1.25)),
-                shadow: open.shadow * (1.0 - share),
-                glow: open.glow * (1.0 - share),
-                ..open
-            },
+        if let Some(place) = goal
+            && is_hero
+        {
+            pose = pose.blend(self.real_pose(place), share);
+            pose.opacity *= 1.0 - smooth((time - travel(leave)) / FADE);
+            return pose;
         }
+        pose.shadow *= 1.0 - share;
+        pose.glow *= 1.0 - share;
+        if is_hero && leave == Leave::Switch {
+            // A window without a place comes closer and fades.
+            let grow = 1.0 + 0.14 * share;
+            pose.size = (pose.size.0 * grow, pose.size.1 * grow);
+            pose.opacity *= fall(time / SWITCH, 0.25, 1.0);
+        } else {
+            pose.z += self.unit * 0.5 * share;
+            pose.opacity *= 1.0 - smooth(share * 1.25);
+        }
+        pose
     }
 
     fn cards(&self) -> Vec<CardView> {
@@ -717,7 +689,6 @@ impl Scene {
             let width = self.slots[self.index(number as i64)].size.0;
             Mound {
                 x: offset * self.unit * 0.6,
-                z: self.unit * -0.05,
                 width: width * 0.36 + self.unit * 0.12,
                 strength: fall(offset.abs(), 0.05, 0.8) * open,
             }
@@ -746,6 +717,8 @@ impl Scene {
         for row in (row_of(near)..=row_of(far)).rev() {
             let z = row as f32 * spacing;
             let away = 1.0 + z / distance;
+            // The mounds are a little in front of the middle.
+            let along = (z + unit * 0.05) / (unit * 0.4);
             let row_opacity = fall(away, 1.15, far) * fall(-away, -0.88, -near);
             if row_opacity * there < 0.01 {
                 continue;
@@ -765,7 +738,6 @@ impl Scene {
                 let mut flat = 1.0;
                 for mound in &mounds {
                     let across = (x - mound.x) / mound.width;
-                    let along = (z - mound.z) / (unit * 0.4);
                     flat *= 1.0 - mound.strength * bell(across * across + along * along);
                 }
                 for &age in &self.ripples {
