@@ -1974,8 +1974,11 @@ mod tests {
                 "icon(128) sources: StoreApp={}, WindowBig={}, WindowSmall={}, Class={}, ProgramFile={}",
                 sources_128[0], sources_128[1], sources_128[2], sources_128[3], sources_128[4]
             );
+        }
 
-            // Benchmark pure-Rust box filter on a 2560x1600 buffer without showing a window.
+        #[test]
+        #[ignore = "measures time"]
+        fn measure_the_box_filter() {
             let src = vec![0x0030_70B0u32; 2560 * 1600];
             let crop = Crop {
                 x: 0,
