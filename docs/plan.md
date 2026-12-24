@@ -38,7 +38,8 @@ Every tap starts off, so an update changes nothing until the user chooses an act
 4. The actions are mute, play or pause, next track, previous track, a keyboard shortcut and off. The action runs when the finger lifts. It does not wait for the click.
 5. A tap with an action never clicks. A tap without one clicks as it does without the app. Pressing the pad down always clicks.
 6. A second finger, a palm, pause, a program where gestures are off and a held mouse button leave the tap alone. Windows can still hold the button of the click before when the next finger lands, so a held button does not count for a finger that lands within 250 ms of the last lift.
-7. Mute shows the level bar for one second.
+7. A finger that lands within 500 ms after a key went down or up is left alone, and so is one that is on the pad at that moment. It runs no action and still clicks. If its click was already blocked when the key came, the action still runs. Slides do not change.
+8. Mute shows the level bar for one second.
 
 A click can arrive just before the report of the lift, or only after the next finger lands. The app blocks a click that arrives while the finger can still tap an action, or within 150 ms after the lift. A click within 30 ms after a landing belongs to the tap before. The button release that belongs to a blocked press is blocked too. These numbers come from a recording of one touchpad.
 
@@ -80,6 +81,7 @@ The track action shows no level. It shows "No next track" or "No previous track"
 | Touch input | Windows Raw Input delivers touchpad reports in the background. The app reads the touchpad's size from its HID descriptor, so distances are in millimetres on every laptop. |
 | Gesture recognizer | Plain Rust with no Windows calls. Touch positions go in and gesture events come out, so tests can replay recorded touches. |
 | Tap recognizer | `tap.rs`, also with no Windows calls. It follows one touch at a time and decides which clicks belong to it. |
+| Typing | Raw Input also tells the app about every key message, in the background. `typing.rs` reads only the header, which names the device, and never the data that says which key it was. Keys from SendInput have no device and do not count, because the app sends those itself. If this cannot start, taps work without it. |
 | Click blocking | A low-level mouse hook that drops the press and release of a tap's click. It is installed only while a tap needs it, and taken away if touch data stops. |
 | Cursor freeze | A low-level mouse hook that discards movement, active only during a slide. |
 | Volume | The Windows Core Audio API. |
@@ -93,7 +95,7 @@ The track action shows no level. It shows "No next track" or "No previous track"
 
 The `.exe` includes the Visual C++ runtime, so it needs nothing installed.
 
-The app makes no network connections and collects nothing.
+The app makes no network connections and collects nothing. It notices that a key was pressed, but never reads which key.
 
 ## Speed limits
 
@@ -153,6 +155,9 @@ Done when the downloaded `.exe` runs on this laptop and the speed limits pass ag
 - A tap within 12 mm of an edge or corner that has a tap action no longer clicks.
 - A click from a separate mouse while a finger can still tap an action, or within 150 ms after such a tap, is taken for the tap's click and lost.
 - The tap numbers come from one person and one touchpad, and real typing is not tested yet.
+- A palm that brushes an edge more than 500 ms after the last key can still count as a tap.
+- A key that is held down, such as Ctrl, counts as typing while it repeats, so a tap does not run its action then.
+- The header does not say whether a key went down or up, so a key that goes up during a touch also takes the tap away.
 - Under 1 mm from an edge, Windows ignores most taps itself. The app still sees them, so actions work there.
 - Store apps that share `ApplicationFrameHost.exe` count as one program.
 - Long videos move in big jumps. On this touchpad, 1 mm covers about 25 seconds of a 42 minute video. A lower sensitivity gives finer control.
