@@ -28,6 +28,8 @@ use crate::tray::{Request, Tray};
 /// The cursor unfreezes, and the click hook goes, if no touch report arrives
 /// for this long.
 const SILENCE: Duration = Duration::from_millis(500);
+/// A slide cancels if no touch report arrives for this long.
+const CANCEL_SILENCE: Duration = Duration::from_secs(3);
 /// Sent by the tray when the user chooses Quit.
 const WM_QUIT_APP: u32 = WM_APP;
 /// Sent by the tray when the settings window saved a change.
@@ -74,6 +76,7 @@ struct App {
     tray: Tray,
     /// Whether the touch in progress began in a program where gestures are off.
     disabled_here: bool,
+    sliding: bool,
     freeze: Option<Freeze>,
     click_block: Option<ClickBlock>,
     last_report: Instant,
@@ -143,6 +146,7 @@ pub fn run() -> Result<()> {
         actions: Actions::new(),
         tray,
         disabled_here: false,
+        sliding: false,
         freeze: None,
         click_block: None,
         last_report: Instant::now(),
@@ -303,6 +307,7 @@ impl App {
     fn on_event(&mut self, event: Event, pad: usize, received: Instant) {
         match event {
             Event::Started(edge) => {
+                self.sliding = true;
                 self.hold_cursor();
                 unsafe { SetTimer(Some(self.window), WATCHDOG, WATCHDOG_MS, None) };
                 let length = self.pads[pad].edge_length(edge);
@@ -312,12 +317,18 @@ impl App {
                 self.hold_cursor();
                 self.actions.add(mm, received);
             }
-            Event::Ended => {
+            Event::Ended | Event::Cancelled => {
+                self.sliding = false;
                 self.freeze = None;
                 self.actions.end();
                 let _ = unsafe { KillTimer(Some(self.window), WATCHDOG) };
                 println!(
-                    "Slide ended. Slowest touch update so far: {:.2} ms",
+                    "Slide {}. Slowest touch update so far: {:.2} ms",
+                    if event == Event::Ended {
+                        "ended"
+                    } else {
+                        "cancelled"
+                    },
                     self.slowest_update.as_secs_f64() * 1000.0
                 );
             }
@@ -332,12 +343,59 @@ impl App {
         }
     }
 
-    /// Frees the cursor if reports stop. The slide continues if they resume.
+    /// Frees the cursor if reports stop, and cancels the slide if they stay
+    /// gone or the app is paused.
     fn on_watchdog(&mut self) {
-        if self.freeze.is_some() && self.last_report.elapsed() > SILENCE {
-            self.freeze = None;
-            println!("No touch reports for {SILENCE:?}, so the cursor is free again.");
+        let paused = self.tray.is_paused();
+        match watchdog_action(
+            self.sliding,
+            self.freeze.is_some(),
+            paused,
+            self.last_report.elapsed(),
+        ) {
+            Watchdog::Nothing => {}
+            Watchdog::Unfreeze => {
+                self.freeze = None;
+                println!("No touch reports for {SILENCE:?}, so the cursor is free again.");
+            }
+            Watchdog::Cancel => {
+                self.freeze = None;
+                self.sliding = false;
+                for pad in &mut self.pads {
+                    pad.recognizer.cancel();
+                }
+                self.actions.end();
+                let _ = unsafe { KillTimer(Some(self.window), WATCHDOG) };
+                if paused {
+                    println!("Paused during a slide, so the slide was cancelled.");
+                } else {
+                    println!(
+                        "No touch reports for {CANCEL_SILENCE:?}, so the slide was cancelled."
+                    );
+                }
+            }
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Watchdog {
+    Nothing,
+    Unfreeze,
+    Cancel,
+}
+
+/// Decides what the watchdog timer does during a slide.
+fn watchdog_action(sliding: bool, frozen: bool, paused: bool, silence: Duration) -> Watchdog {
+    if !sliding {
+        return Watchdog::Nothing;
+    }
+    if paused || silence >= CANCEL_SILENCE {
+        Watchdog::Cancel
+    } else if frozen && silence > SILENCE {
+        Watchdog::Unfreeze
+    } else {
+        Watchdog::Nothing
     }
 }
 
@@ -376,4 +434,52 @@ fn button_held() -> bool {
     [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON]
         .iter()
         .any(|key| unsafe { GetAsyncKeyState(key.0.into()) } < 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn watchdog_unfreezes_then_cancels_after_silence_or_pause() {
+        let ms = Duration::from_millis;
+        // Does nothing when not sliding.
+        assert_eq!(
+            watchdog_action(false, false, true, CANCEL_SILENCE),
+            Watchdog::Nothing
+        );
+        // Active slide with recent reports.
+        assert_eq!(
+            watchdog_action(true, true, false, ms(200)),
+            Watchdog::Nothing
+        );
+        assert_eq!(
+            watchdog_action(true, true, false, SILENCE),
+            Watchdog::Nothing
+        );
+        // After 500 ms the cursor unfreezes once.
+        assert_eq!(
+            watchdog_action(true, true, false, ms(600)),
+            Watchdog::Unfreeze
+        );
+        assert_eq!(
+            watchdog_action(true, false, false, ms(1000)),
+            Watchdog::Nothing
+        );
+        // After 3 seconds the slide cancels, even though the cursor is already free.
+        assert_eq!(
+            watchdog_action(true, false, false, CANCEL_SILENCE),
+            Watchdog::Cancel
+        );
+        assert_eq!(
+            watchdog_action(true, true, false, CANCEL_SILENCE),
+            Watchdog::Cancel
+        );
+        // Pausing cancels immediately, even with recent reports.
+        assert_eq!(watchdog_action(true, true, true, ms(0)), Watchdog::Cancel);
+        assert_eq!(
+            watchdog_action(true, false, true, ms(100)),
+            Watchdog::Cancel
+        );
+    }
 }

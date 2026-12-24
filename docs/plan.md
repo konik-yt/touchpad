@@ -22,7 +22,7 @@ Every tap starts off, so an update changes nothing until the user chooses an act
 3. In any corner, the direction of the first 2 mm picks the edge.
 4. A second finger, or a mouse button that is already held down, cancels the gesture.
 5. The cursor freezes from the start of the slide until the finger lifts. A separate mouse freezes too. The cursor may move slightly during the first 2 mm.
-6. The freeze ends by itself if touch data stops arriving, so a fault cannot leave the cursor stuck.
+6. The freeze ends by itself if touch data stops arriving, so a fault cannot leave the cursor stuck. If no data arrives for 3 seconds, or if the app is paused, the slide cancels too.
 7. Volume and brightness change from their current level. A full-length slide covers 0 to 100% at default sensitivity.
 8. Raising the volume while muted also unmutes it.
 9. Video seek moves from the current position. A full-length slide covers the whole video at default sensitivity. The player jumps at most every 100 ms during a slide.
