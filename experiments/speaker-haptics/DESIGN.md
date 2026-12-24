@@ -39,15 +39,15 @@ first_sample_unix, glitches (count of underruns), mic_first_sample_unix (or null
 ## Lab
 
 ```
-python lab.py phone  --url http://PHONE     check the phone and measure its real sampling rate
+python lab.py phone  --url http://PHONE     measure the phone's real sampling rate
 python lab.py sweep  --url http://PHONE     silence, then an 80 to 400 Hz sweep, twice, then the plot
 python lab.py ladder --freq F [--url http://PHONE]
-python lab.py blind  --pulse FILE --trials 20 --pass-score K [--control]
-python lab.py report RUN...
+python lab.py blind  --freq F --level DB [--control]
+python lab.py scores RUN...                 every blind score, corrected for the number of pulses
 ```
 
-- The phone runs phyphox with an acceleration experiment and "Allow remote access". The script starts it, reads it over the local network and saves every sample.
-- Each run gets a new folder `runs/<time>-<name>/` with the raw samples as CSV, the WAV that played, the player's log, the microphone WAV and a `run.json`. Runs are never overwritten.
+- The phone runs phyphox with "Acceleration (with g)" and "Allow remote access". The script starts it, reads it over the local network and saves every sample.
+- Each run gets a new folder `runs/<time>-<name>/` with the raw samples as CSV, the WAV that played, the player's log, the microphone WAV and a `run.json`.
 - The sampling rate comes from the sensor's own time stamps, not from the setting.
 - A frequency above 0.45 of that rate cannot be measured. The plot shades it. A folded copy of a tone at a lower frequency can prove movement, but its size is unknown, so the plot shows it hollow and never ranks frequencies by it.
 - A frequency counts as moved only when its amplitude is more than 3 times the same band in silence, in both sweeps.
