@@ -312,12 +312,21 @@ impl App {
                 self.hold_cursor();
                 self.actions.add(mm, received);
             }
-            Event::Ended => {
+            Event::Ended | Event::Cancelled => {
                 self.freeze = None;
-                self.actions.end();
+                if event == Event::Ended {
+                    self.actions.end();
+                } else {
+                    self.actions.cancel();
+                }
                 let _ = unsafe { KillTimer(Some(self.window), WATCHDOG) };
                 println!(
-                    "Slide ended. Slowest touch update so far: {:.2} ms",
+                    "Slide {}. Slowest touch update so far: {:.2} ms",
+                    if event == Event::Ended {
+                        "ended"
+                    } else {
+                        "cancelled"
+                    },
                     self.slowest_update.as_secs_f64() * 1000.0
                 );
             }

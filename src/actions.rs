@@ -218,6 +218,10 @@ impl Actions {
             self.bar.end();
         }
     }
+
+    pub fn cancel(&mut self) {
+        self.end();
+    }
 }
 
 /// The side of the screen for the bar of a tap. A corner uses its left or right
