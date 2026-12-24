@@ -1,13 +1,15 @@
 //! The settings file, `%APPDATA%\touchpad\config.toml`.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
-use std::{env, fs, io};
+use std::{env, fmt, fs, io};
 
-use serde::Deserialize;
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer};
 use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, TableLike, Value};
 
-use crate::gesture::Edge;
+use crate::gesture::{Corner, Edge, Spot};
 use crate::shortcut::Shortcut;
 
 const DEFAULT_FILE: &str = include_str!("default.toml");
@@ -26,6 +28,7 @@ pub struct Config {
     pub right: EdgeSettings,
     pub bottom: EdgeSettings,
     pub top: EdgeSettings,
+    taps: TapSettings,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -138,6 +141,160 @@ impl EdgeChange {
     }
 }
 
+/// What a tap does instead of a click. Any text that is not one of the other
+/// values is a shortcut.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum TapAction {
+    Mute,
+    PlayPause,
+    Next,
+    Previous,
+    Shortcut(Shortcut),
+    #[default]
+    Off,
+}
+
+impl TapAction {
+    fn parse(text: &str) -> Result<Self, String> {
+        let text = text.trim();
+        let named = [
+            ("mute", Self::Mute),
+            ("play-pause", Self::PlayPause),
+            ("next", Self::Next),
+            ("previous", Self::Previous),
+            ("off", Self::Off),
+        ];
+        if let Some((_, action)) = named
+            .into_iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(text))
+        {
+            return Ok(action);
+        }
+        Shortcut::try_from(text.to_string())
+            .map(Self::Shortcut)
+            .map_err(|e| {
+                if text.contains('+') {
+                    e
+                } else {
+                    format!(
+                        "\"{text}\" is not mute, play-pause, next, previous, off \
+                         or a shortcut such as Ctrl+W"
+                    )
+                }
+            })
+    }
+}
+
+impl fmt::Display for TapAction {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Self::Mute => f.write_str("mute"),
+            Self::PlayPause => f.write_str("play-pause"),
+            Self::Next => f.write_str("next"),
+            Self::Previous => f.write_str("previous"),
+            Self::Shortcut(shortcut) => shortcut.fmt(f),
+            Self::Off => f.write_str("off"),
+        }
+    }
+}
+
+/// The places that can be tapped, in the order of `TapSettings`.
+const SPOTS: [(Spot, &str); 8] = [
+    (Spot::Edge(Edge::Left), "left"),
+    (Spot::Edge(Edge::Right), "right"),
+    (Spot::Edge(Edge::Bottom), "bottom"),
+    (Spot::Edge(Edge::Top), "top"),
+    (Spot::Corner(Corner::TopLeft), "top_left"),
+    (Spot::Corner(Corner::TopRight), "top_right"),
+    (Spot::Corner(Corner::BottomLeft), "bottom_left"),
+    (Spot::Corner(Corner::BottomRight), "bottom_right"),
+];
+
+fn spot_index(spot: Spot) -> usize {
+    match spot {
+        Spot::Edge(Edge::Left) => 0,
+        Spot::Edge(Edge::Right) => 1,
+        Spot::Edge(Edge::Bottom) => 2,
+        Spot::Edge(Edge::Top) => 3,
+        Spot::Corner(Corner::TopLeft) => 4,
+        Spot::Corner(Corner::TopRight) => 5,
+        Spot::Corner(Corner::BottomLeft) => 6,
+        Spot::Corner(Corner::BottomRight) => 7,
+    }
+}
+
+/// The places that a table of the file sets, with their position in `SPOTS`.
+fn read_taps<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<(usize, TapAction)>, D::Error> {
+    let table = BTreeMap::<String, String>::deserialize(deserializer)?;
+    let read = |(key, text): (String, String)| {
+        let at = SPOTS
+            .iter()
+            .position(|&(_, name)| name == key)
+            .ok_or_else(|| {
+                let names = SPOTS.map(|(_, name)| name).join(", ");
+                D::Error::custom(format!("taps: {key} is not one of {names}"))
+            })?;
+        let action = TapAction::parse(&text)
+            .map_err(|e| D::Error::custom(format!("taps: {key} is wrong. {e}")))?;
+        Ok((at, action))
+    };
+    table.into_iter().map(read).collect()
+}
+
+/// What a tap does at each place. A place that the file leaves out is off.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TapSettings([TapAction; 8]);
+
+impl<'de> Deserialize<'de> for TapSettings {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut taps = Self::default();
+        for (at, action) in read_taps(deserializer)? {
+            taps.0[at] = action;
+        }
+        Ok(taps)
+    }
+}
+
+impl TapSettings {
+    fn is_off(&self) -> bool {
+        self.0.iter().all(|action| *action == TapAction::Off)
+    }
+
+    /// Puts the taps into a table of the file. An off that the file does not
+    /// list stays unlisted.
+    fn write(&self, table: &mut dyn TableLike) {
+        for (&(_, name), action) in SPOTS.iter().zip(&self.0) {
+            if *action != TapAction::Off || table.contains_key(name) {
+                set(table, name, action.to_string());
+            }
+        }
+    }
+}
+
+/// The taps that a program changes. `None` follows the normal setup.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TapChanges([Option<TapAction>; 8]);
+
+impl<'de> Deserialize<'de> for TapChanges {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut taps = Self::default();
+        for (at, action) in read_taps(deserializer)? {
+            taps.0[at] = Some(action);
+        }
+        Ok(taps)
+    }
+}
+
+impl TapChanges {
+    fn write(&self, table: &mut dyn TableLike) {
+        for (&(_, name), change) in SPOTS.iter().zip(&self.0) {
+            set_or_remove(table, name, change.as_ref().map(TapAction::to_string));
+        }
+    }
+}
+
 /// A program and what it changes.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -158,6 +315,8 @@ pub struct App {
     pub bottom: EdgeChange,
     #[serde(default)]
     pub top: EdgeChange,
+    #[serde(default)]
+    taps: TapChanges,
 }
 
 fn default_gestures() -> bool {
@@ -175,6 +334,7 @@ impl App {
             right: EdgeChange::default(),
             bottom: EdgeChange::default(),
             top: EdgeChange::default(),
+            taps: TapChanges::default(),
         }
     }
 
@@ -203,8 +363,13 @@ impl App {
         }
     }
 
-    /// Puts this program into a table of the file. An edge without changes
-    /// leaves no key.
+    /// What a tap does in this program, if it changes that.
+    pub fn tap(&self, spot: Spot) -> Option<&TapAction> {
+        self.taps.0[spot_index(spot)].as_ref()
+    }
+
+    /// Puts this program into a table of the file. An edge or the taps without
+    /// changes leave no key.
     fn write(&self, table: &mut dyn TableLike) -> Result<(), String> {
         set(table, "program", self.program.as_str());
         if let Some(product) = &self.product {
@@ -223,6 +388,14 @@ impl App {
             let empty = Item::Value(Value::InlineTable(InlineTable::new()));
             let item = table.entry(name).or_insert(empty);
             change.write(item.as_table_like_mut().ok_or("an edge is not a table")?);
+        }
+        if self.taps == TapChanges::default() {
+            table.remove("taps");
+        } else {
+            let empty = Item::Value(Value::InlineTable(InlineTable::new()));
+            let item = table.entry("taps").or_insert(empty);
+            self.taps
+                .write(item.as_table_like_mut().ok_or("taps is not a table")?);
         }
         Ok(())
     }
@@ -298,6 +471,7 @@ impl Default for Config {
             right: EdgeSettings::new(Action::Brightness),
             bottom: EdgeSettings::new(Action::VideoSeek),
             top: EdgeSettings::new(Action::Off),
+            taps: TapSettings::default(),
         }
     }
 }
@@ -400,7 +574,32 @@ impl Config {
             right: edge(Edge::Right),
             bottom: edge(Edge::Bottom),
             top: edge(Edge::Top),
+            taps: TapSettings(SPOTS.map(|(spot, _)| self.tap_in(app, spot))),
             ..*self
+        }
+    }
+
+    /// What a tap does in the normal setup.
+    pub fn tap(&self, spot: Spot) -> &TapAction {
+        &self.taps.0[spot_index(spot)]
+    }
+
+    /// What a tap does in a program, or in the normal setup. A program that
+    /// sets a tap to off wins over an action of the normal setup.
+    pub fn tap_in(&self, app: Option<usize>, spot: Spot) -> TapAction {
+        let own = app.and_then(|i| self.apps.get(i)?.tap(spot));
+        own.unwrap_or_else(|| self.tap(spot)).clone()
+    }
+
+    /// `None` removes the change of a program. In the normal setup it means off.
+    pub fn set_tap(&mut self, app: Option<usize>, spot: Spot, action: Option<TapAction>) {
+        match app {
+            None => self.taps.0[spot_index(spot)] = action.unwrap_or_default(),
+            Some(i) => {
+                if let Some(app) = self.apps.get_mut(i) {
+                    app.taps.0[spot_index(spot)] = action;
+                }
+            }
         }
     }
 
@@ -450,6 +649,12 @@ impl Config {
         found.or(plain)
     }
 
+    /// What the app reads after these settings are written to a new file.
+    #[cfg(test)]
+    pub fn round_trip(&self) -> Result<Self, String> {
+        Self::parse(&self.write(DEFAULT_FILE)?)
+    }
+
     /// Puts these settings into the text of a settings file. Comments stay.
     fn write(&self, text: &str) -> Result<String, String> {
         let mut document: DocumentMut = text.parse().map_err(|e| format!("{e}"))?;
@@ -466,8 +671,23 @@ impl Config {
             let table = item.as_table_like_mut().ok_or("an edge is not a table")?;
             self.edge(edge).write(table);
         }
+        self.write_taps(root)?;
         self.write_apps(root)?;
         Ok(document.to_string())
+    }
+
+    /// Adds `[taps]` only when a tap has an action or the file has it already.
+    fn write_taps(&self, root: &mut Table) -> Result<(), String> {
+        if !root.contains_key("taps") {
+            if self.taps.is_off() {
+                return Ok(());
+            }
+            root.insert("taps", Item::Table(Table::new()));
+        }
+        let item = root.get_mut("taps").ok_or("taps is missing")?;
+        self.taps
+            .write(item.as_table_like_mut().ok_or("taps is not a table")?);
+        Ok(())
     }
 
     /// Puts the programs into the ones in the file, so their comments stay. A
@@ -697,7 +917,7 @@ mod tests {
                 program.right = change.clone();
                 program.bottom = change.clone();
                 program.top = change;
-                let config = Config {
+                let mut config = Config {
                     brightness_screen: screen,
                     apps: vec![program, App::new("game.exe".into(), None)],
                     disabled_apps: Vec::new(),
@@ -707,7 +927,22 @@ mod tests {
                     right: edge.clone(),
                     bottom: edge.clone(),
                     top: edge,
+                    taps: TapSettings::default(),
                 };
+                let taps = [
+                    TapAction::Mute,
+                    TapAction::PlayPause,
+                    TapAction::Next,
+                    TapAction::Previous,
+                    shortcut_action("Ctrl+W"),
+                    TapAction::Off,
+                ];
+                for (i, (spot, _)) in SPOT_NAMES.into_iter().enumerate() {
+                    config.set_tap(None, spot, Some(taps[i % taps.len()].clone()));
+                    // One tap of the program follows the normal setup.
+                    let own = (i != 2).then(|| taps[(i + 1) % taps.len()].clone());
+                    config.set_tap(Some(0), spot, own);
+                }
                 for text in [DEFAULT_FILE, "", "left = { action = \"zoom\" }"] {
                     assert_eq!(
                         Config::parse(&config.write(text).unwrap()),
@@ -716,6 +951,273 @@ mod tests {
                 }
             }
         }
+    }
+
+    const SPOT_NAMES: [(Spot, &str); 8] = [
+        (Spot::Edge(Edge::Left), "left"),
+        (Spot::Edge(Edge::Right), "right"),
+        (Spot::Edge(Edge::Bottom), "bottom"),
+        (Spot::Edge(Edge::Top), "top"),
+        (Spot::Corner(Corner::TopLeft), "top_left"),
+        (Spot::Corner(Corner::TopRight), "top_right"),
+        (Spot::Corner(Corner::BottomLeft), "bottom_left"),
+        (Spot::Corner(Corner::BottomRight), "bottom_right"),
+    ];
+
+    fn shortcut_action(text: &str) -> TapAction {
+        TapAction::Shortcut(Shortcut::try_from(text.to_string()).unwrap())
+    }
+
+    #[test]
+    fn the_example_of_the_design_loads() {
+        let config = parse(
+            "[taps]\nleft = \"mute\"\ntop_right = \"play-pause\"\n\
+             bottom = \"Ctrl+W\"            # Anything else is a shortcut\n\
+             [[apps]]\nprogram = \"Photoshop.exe\"\nproduct = \"Adobe Photoshop\"\n\
+             gestures = true\nbottom = { action = \"zoom\" }\ntaps = { top_right = \"off\" }\n",
+        );
+        for (spot, name) in SPOT_NAMES {
+            let expected = match name {
+                "left" => TapAction::Mute,
+                "top_right" => TapAction::PlayPause,
+                "bottom" => shortcut_action("Ctrl+W"),
+                _ => TapAction::Off,
+            };
+            assert_eq!(config.tap(spot), &expected, "{name}");
+        }
+        let app = &config.apps[0];
+        assert_eq!(
+            app.tap(Spot::Corner(Corner::TopRight)),
+            Some(&TapAction::Off)
+        );
+        assert_eq!(app.tap(Spot::Edge(Edge::Left)), None);
+    }
+
+    #[test]
+    fn every_value_of_a_tap_is_read_and_written() {
+        for (text, action) in [
+            ("mute", TapAction::Mute),
+            ("play-pause", TapAction::PlayPause),
+            ("next", TapAction::Next),
+            ("previous", TapAction::Previous),
+            ("off", TapAction::Off),
+            ("Ctrl+Shift+W", shortcut_action("Ctrl+Shift+W")),
+            ("F5", shortcut_action("F5")),
+        ] {
+            let config = parse(&format!("[taps]\nleft = \"{text}\""));
+            assert_eq!(config.tap(Spot::Edge(Edge::Left)), &action, "{text}");
+            assert_eq!(action.to_string(), text);
+        }
+    }
+
+    #[test]
+    fn a_program_changes_only_the_taps_it_sets() {
+        let text = "[taps]\nleft = \"mute\"\ntop_right = \"play-pause\"\nbottom = \"next\"\n\
+                    [[apps]]\nprogram = \"a.exe\"\ntaps = { top_right = \"off\", bottom = \"Ctrl+W\" }";
+        let mut config = parse(text);
+        let top_right = Spot::Corner(Corner::TopRight);
+        let (left, bottom) = (Spot::Edge(Edge::Left), Spot::Edge(Edge::Bottom));
+        let here = config.for_app(Some(0));
+        // An off in a program wins over an action in the normal setup.
+        assert_eq!(here.tap(top_right), &TapAction::Off);
+        assert_eq!(here.tap(bottom), &shortcut_action("Ctrl+W"));
+        assert_eq!(here.tap(left), &TapAction::Mute);
+        assert_eq!(config.for_app(None).tap(top_right), &TapAction::PlayPause);
+        for (spot, _) in SPOT_NAMES {
+            assert_eq!(config.tap_in(Some(0), spot), *here.tap(spot));
+            assert_eq!(config.tap_in(None, spot), *config.tap(spot));
+        }
+        // A key that is missing follows the normal setup, also after it changes.
+        config.set_tap(None, left, Some(TapAction::Next));
+        assert_eq!(config.for_app(Some(0)).tap(left), &TapAction::Next);
+        assert_eq!(config.tap_in(Some(0), left), TapAction::Next);
+        // An entry that does not exist leaves the normal setup.
+        assert_eq!(config.tap_in(Some(9), left), TapAction::Next);
+    }
+
+    #[test]
+    fn a_tap_is_changed_in_the_normal_setup_or_a_program() {
+        let mut config = parse("[taps]\nleft = \"mute\"\n[[apps]]\nprogram = \"a.exe\"");
+        let left = Spot::Edge(Edge::Left);
+        let corner = Spot::Corner(Corner::BottomLeft);
+        config.set_tap(Some(0), left, Some(TapAction::Off));
+        config.set_tap(Some(0), corner, Some(TapAction::Previous));
+        assert_eq!(config.apps[0].tap(left), Some(&TapAction::Off));
+        assert_eq!(config.tap(left), &TapAction::Mute);
+        assert_eq!(config.tap_in(Some(0), corner), TapAction::Previous);
+        // None takes the change of a program away.
+        config.set_tap(Some(0), left, None);
+        assert_eq!(config.apps[0].tap(left), None);
+        assert_eq!(config.tap_in(Some(0), left), TapAction::Mute);
+        // In the normal setup, None means off.
+        config.set_tap(None, left, None);
+        assert_eq!(config.tap(left), &TapAction::Off);
+        config.set_tap(None, left, Some(TapAction::Next));
+        assert_eq!(config.tap(left), &TapAction::Next);
+        // A program that does not exist changes nothing.
+        let before = config.clone();
+        config.set_tap(Some(5), left, Some(TapAction::Mute));
+        assert_eq!(config, before);
+    }
+
+    #[test]
+    fn a_file_from_0_1_0_has_every_tap_off() {
+        let old = "[left]\naction = \"scroll\"\n[right]\naction = \"zoom\"\n[bottom]\naction = \"track\"\n";
+        let config = parse(old);
+        for (spot, name) in SPOT_NAMES {
+            assert_eq!(config.tap(spot), &TapAction::Off, "{name}");
+        }
+        assert_eq!(config, Config::parse(&config.write(old).unwrap()).unwrap());
+        for text in [old, "", DEFAULT_FILE] {
+            let saved = config.write(text).unwrap();
+            assert_eq!(saved.contains("taps"), text == DEFAULT_FILE, "{saved}");
+        }
+        let with_program = saved(old, |c| c.apps.push(App::new("a.exe".into(), None)));
+        assert!(!with_program.contains("taps"), "{with_program}");
+    }
+
+    #[test]
+    fn wrong_taps_are_rejected() {
+        for (text, words) in [
+            (
+                "[taps]\nleft = \"mutte\"",
+                &[
+                    "left",
+                    "mutte",
+                    "mute",
+                    "play-pause",
+                    "next",
+                    "previous",
+                    "off",
+                ][..],
+            ),
+            (
+                "[taps]\ntop_left = \"Ctrl+Banana\"",
+                &["top_left", "Banana"],
+            ),
+            ("[taps]\nmiddle = \"mute\"", &["middle"]),
+            ("[taps]\nleft = 5", &["left"]),
+            ("taps = \"mute\"", &["taps"]),
+            (
+                "[[apps]]\nprogram = \"a.exe\"\ntaps = { bottom = \"mutte\" }",
+                &["bottom", "mutte", "play-pause"],
+            ),
+            (
+                "[[apps]]\nprogram = \"a.exe\"\ntaps = { middle = \"mute\" }",
+                &["middle"],
+            ),
+            (
+                "[[apps]]\nprogram = \"a.exe\"\n[apps.taps]\nright = \"Alt+Nothing\"",
+                &["right", "Nothing"],
+            ),
+        ] {
+            let message = Config::parse(text).unwrap_err();
+            for word in words {
+                assert!(message.contains(word), "{text}: {message}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_save_keeps_the_comments_in_taps() {
+        let left = Spot::Edge(Edge::Left);
+
+        // The normal setup.
+        let text =
+            "# Taps\n[taps] # table\n# Left\nleft = \"mute\" # sound\ntop = \"off\" # none\n";
+        let result = saved(text, |c| c.set_tap(None, left, Some(TapAction::Next)));
+        let kept =
+            "# Taps\n[taps] # table\n# Left\nleft = \"next\" # sound\ntop = \"off\" # none\n";
+        assert!(result.contains(kept), "{result}");
+        let result = saved(text, |c| c.set_tap(None, left, None));
+        assert!(
+            result.contains("# Left\nleft = \"off\" # sound\n"),
+            "{result}"
+        );
+        let result = saved(text, |c| {
+            c.set_tap(None, Spot::Corner(Corner::TopRight), Some(TapAction::Mute));
+        });
+        assert!(
+            result.contains("top_right = \"mute\"")
+                && result.contains("# Left\nleft = \"mute\" # sound\n"),
+            "{result}"
+        );
+
+        // A program with taps in one line.
+        let text =
+            "[[apps]]\nprogram = \"a.exe\"\ntaps = { left = \"mute\", top = \"off\" } # taps\n";
+        let result = saved(text, |c| c.set_tap(Some(0), left, Some(TapAction::Next)));
+        let kept = "taps = { left = \"next\", top = \"off\" } # taps\n";
+        assert!(result.contains(kept), "{result}");
+        let result = saved(text, |c| c.set_tap(Some(0), left, None));
+        assert!(
+            result.contains("taps = { top = \"off\" } # taps\n"),
+            "{result}"
+        );
+
+        // A program with a table of its own.
+        let text =
+            "[[apps]]\nprogram = \"a.exe\"\n# Taps\n[apps.taps] # table\nleft = \"mute\" # sound\n";
+        let result = saved(text, |c| {
+            c.set_tap(Some(0), left, Some(TapAction::Previous))
+        });
+        let kept = "# Taps\n[apps.taps] # table\nleft = \"previous\" # sound\n";
+        assert!(result.contains(kept), "{result}");
+        let result = saved(text, |c| {
+            c.set_tap(
+                Some(0),
+                Spot::Corner(Corner::BottomLeft),
+                Some(TapAction::Mute),
+            );
+        });
+        assert!(
+            result.contains("bottom_left = \"mute\"") && result.contains("left = \"mute\" # sound"),
+            "{result}"
+        );
+    }
+
+    #[test]
+    fn a_program_without_changed_taps_has_no_taps_key() {
+        let left = Spot::Edge(Edge::Left);
+        for text in [
+            "[[apps]]\nprogram = \"a.exe\"\ntaps = { left = \"mute\" } # taps\n",
+            "[[apps]]\nprogram = \"a.exe\"\n[apps.taps]\nleft = \"mute\"\n",
+        ] {
+            let result = saved(text, |c| c.set_tap(Some(0), left, None));
+            assert!(!result.contains("taps"), "{result}");
+            assert!(result.contains("program = \"a.exe\""), "{result}");
+        }
+        let result = saved(DEFAULT_FILE, |c| {
+            let mut app = App::new("a.exe".into(), None);
+            app.bottom.action = Some(Action::Zoom);
+            c.apps.push(app);
+        });
+        // The comments of the file mention taps, so only the programs are read.
+        let apps = &result[result.find("\n[[apps]]").unwrap()..];
+        assert!(!apps.contains("taps"), "{apps}");
+        let result = saved(DEFAULT_FILE, |c| {
+            c.apps.push(App::new("a.exe".into(), None));
+            c.set_tap(Some(0), left, Some(TapAction::Mute));
+        });
+        assert!(
+            result.ends_with("\n[[apps]]\nprogram = \"a.exe\"\ntaps = { left = \"mute\" }\n"),
+            "{result}"
+        );
+    }
+
+    #[test]
+    fn a_save_adds_the_taps_table_only_when_a_tap_has_an_action() {
+        let left = Spot::Edge(Edge::Left);
+        let result = saved("", |c| c.set_tap(None, left, Some(TapAction::Mute)));
+        assert!(result.contains("[taps]\nleft = \"mute\"\n"), "{result}");
+        assert!(!result.contains("top_left"), "{result}");
+        // The file of the defaults lists every tap, and a save keeps them.
+        let text = DEFAULT_FILE.replace("\r\n", "\n");
+        for (_, name) in SPOT_NAMES {
+            assert!(text.contains(&format!("\n{name} = \"off\"\n")), "{name}");
+        }
+        let result = saved(&text, |c| c.set_tap(None, left, Some(TapAction::Mute)));
+        assert!(result.contains("\nleft = \"mute\"\n"), "{result}");
     }
 
     #[test]

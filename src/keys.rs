@@ -63,6 +63,7 @@ fn key(key: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS) -> INPUT {
         VK_LWIN,
         VK_MEDIA_NEXT_TRACK,
         VK_MEDIA_PREV_TRACK,
+        VK_MEDIA_PLAY_PAUSE,
     ]
     .contains(&key);
     INPUT {

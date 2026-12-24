@@ -35,6 +35,7 @@ start_with_windows = true
 # name = "Photoshop"            Optional. What the settings window calls it.
 # gestures = false              Turns all gestures off in this program
 # bottom = { action = "zoom" }  Each edge takes the same keys as above
+# taps = { top_right = "off" }  Each place takes the same values as in [taps]
 #
 # Old files may have disabled_apps = ["game.exe"]. That still works, and the
 # settings window moves the names into [[apps]].
@@ -62,3 +63,21 @@ action = "off"
 sensitivity = 1.0
 width_mm = 8.0
 reversed = false
+
+# A tap is one finger that lifts within a quarter of a second without moving.
+# A tap with an action runs it instead of clicking. A tap that is off clicks as
+# usual.
+#
+# left, right, top and bottom are the edges, within 12 mm of one of them. The
+# others are the corners, within 12 mm of two edges.
+#
+# "mute", "play-pause", "next", "previous", "off" or a shortcut such as "Ctrl+W"
+[taps]
+left = "off"
+right = "off"
+bottom = "off"
+top = "off"
+top_left = "off"
+top_right = "off"
+bottom_left = "off"
+bottom_right = "off"

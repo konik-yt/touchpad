@@ -383,8 +383,9 @@ impl State {
         let pad = &mut self.pads[index];
         let mut touched = false;
         for report in input.reports() {
-            if let Some(contacts) = pad.read(report) {
-                self.view.touch((pad.width(), pad.height()), &contacts);
+            if let Some(touches) = pad.read(report) {
+                self.view
+                    .touch((pad.width(), pad.height()), &touches.fingers);
                 touched = true;
             }
         }
@@ -525,13 +526,7 @@ impl State {
             return;
         };
         self.view.capturing = None;
-        let mut change = EdgeChange::default();
-        if field == Id::Forward {
-            change.forward = Some(shortcut);
-        } else {
-            change.back = Some(shortcut);
-        }
-        self.view.set(change);
+        self.view.record(field, shortcut);
         self.save();
     }
 
@@ -543,16 +538,19 @@ impl State {
                 view.select(app);
                 return;
             }
-            Id::Edge(edge) => {
-                view.selected = edge;
-                view.general = false;
+            Id::Spot(spot) => {
+                view.select_spot(spot);
+                return;
+            }
+            Id::Page(page) => {
+                view.open_page(page);
                 return;
             }
             Id::General => {
                 view.general ^= true;
                 return;
             }
-            Id::Forward | Id::Back => {
+            Id::Forward | Id::Back | Id::TapKeys => {
                 view.capturing = Some(id);
                 return;
             }
@@ -575,6 +573,7 @@ impl State {
                 reversed: Some(reversed),
                 ..Default::default()
             }),
+            Id::Tap(tile) => view.choose_tap(tile),
             Id::Action(action) => {
                 let now = view.edge();
                 let mut change = EdgeChange {

@@ -4,12 +4,18 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Instant;
 
+use windows::Win32::Foundation::E_NOTIMPL;
 use windows::core::Result;
 
 /// A level that Windows controls, from 0.0 to 1.0.
 pub trait Level {
     fn get(&mut self) -> Result<f64>;
     fn set(&mut self, level: f64) -> Result<()>;
+    /// Switches the sound off or back on, and returns whether it is off now.
+    /// Only the volume can do that.
+    fn toggle_mute(&mut self) -> Result<bool> {
+        Err(E_NOTIMPL.into())
+    }
 }
 
 /// Movement the worker has not applied yet.
@@ -18,6 +24,8 @@ struct Pending {
     begin: bool,
     delta: f64,
     since: Option<Instant>,
+    /// Taps that switch the sound off or back on.
+    mutes: u32,
 }
 
 /// Sends slides to a worker thread, so a slow device never delays touch input.
@@ -44,6 +52,12 @@ impl Slider {
         self.shared.1.notify_one();
     }
 
+    /// Switches the sound off or back on. The bar then shows 0% or the level.
+    pub fn toggle_mute(&self) {
+        self.shared.0.lock().unwrap().mutes += 1;
+        self.shared.1.notify_one();
+    }
+
     pub fn add(&self, delta: f64, received: Instant) {
         let mut pending = self.shared.0.lock().unwrap();
         pending.delta += delta;
@@ -66,11 +80,11 @@ fn run<L: Level>(
             let guard = shared.0.lock().unwrap();
             let mut guard = shared
                 .1
-                .wait_while(guard, |p| !p.begin && p.since.is_none())
+                .wait_while(guard, |p| !p.begin && p.since.is_none() && p.mutes == 0)
                 .unwrap();
             std::mem::take(&mut *guard)
         };
-        if pending.begin {
+        if pending.begin || pending.mutes > 0 {
             current = start(current.take().map(|(device, _)| device), &open)
                 .inspect_err(|e| eprintln!("{name} is not available: {e}"))
                 .ok();
@@ -79,6 +93,19 @@ fn run<L: Level>(
         let Some((device, level)) = &mut current else {
             continue;
         };
+        if pending.mutes > 0 {
+            match mute(device, pending.mutes) {
+                Ok(muted) => {
+                    println!("{name} {}", if muted { "muted" } else { "not muted" });
+                    show(if muted { 0.0 } else { *level });
+                }
+                Err(e) => eprintln!("{name} failed: {e}"),
+            }
+            // Only a slide shows the level after this.
+            if !pending.begin && pending.since.is_none() {
+                continue;
+            }
+        }
         match apply(device, level, pending.delta) {
             Ok(true) => {
                 let ms = pending
@@ -106,6 +133,15 @@ fn start<L: Level>(device: Option<L>, open: &impl Fn() -> Result<L>) -> Result<(
     Ok((device, level))
 }
 
+/// Applies each tap, and returns whether the sound is off now.
+fn mute(device: &mut impl Level, times: u32) -> Result<bool> {
+    let mut muted = false;
+    for _ in 0..times {
+        muted = device.toggle_mute()?;
+    }
+    Ok(muted)
+}
+
 /// Returns whether the level changed.
 fn apply(device: &mut impl Level, level: &mut f64, delta: f64) -> Result<bool> {
     let next = (*level + delta).clamp(0.0, 1.0);
@@ -119,6 +155,9 @@ fn apply(device: &mut impl Level, level: &mut f64, delta: f64) -> Result<bool> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
     use windows::Win32::Foundation::E_FAIL;
 
     use super::*;
@@ -155,6 +194,43 @@ mod tests {
         assert_eq!(device.0, 1.0);
         apply(&mut device, &mut level, -0.25).unwrap();
         assert_eq!(device.0, 0.75);
+    }
+
+    struct Speaker {
+        muted: bool,
+    }
+
+    impl Level for Speaker {
+        fn get(&mut self) -> Result<f64> {
+            Ok(0.4)
+        }
+        fn set(&mut self, _: f64) -> Result<()> {
+            Ok(())
+        }
+        fn toggle_mute(&mut self) -> Result<bool> {
+            self.muted = !self.muted;
+            Ok(self.muted)
+        }
+    }
+
+    #[test]
+    fn muting_shows_nothing_left_and_unmuting_shows_the_level() {
+        let (sender, receiver) = mpsc::channel();
+        let show = move |level| sender.send(level).unwrap();
+        let slider = Slider::spawn("volume", || Ok(Speaker { muted: false }), show);
+        let shown = || receiver.recv_timeout(Duration::from_secs(5)).unwrap();
+        for expected in [0.0, 0.4, 0.0] {
+            slider.toggle_mute();
+            assert_eq!(shown(), expected);
+        }
+        // Every tap counts, also two that arrive while the device is busy.
+        slider.toggle_mute();
+        slider.toggle_mute();
+        let mut last = shown();
+        while let Ok(level) = receiver.recv_timeout(Duration::from_millis(200)) {
+            last = level;
+        }
+        assert_eq!(last, 0.0);
     }
 
     #[test]

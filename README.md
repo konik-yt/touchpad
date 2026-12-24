@@ -2,7 +2,7 @@
 
 # touchpad
 
-Slide one finger along an edge of your laptop's touchpad to change the volume, the brightness or the position of a video.
+Slide one finger along an edge of your laptop's touchpad to change the volume, the brightness or the position of a video. A tap on an edge or a corner can mute, pause or press your own shortcut.
 
 <img src="assets/settings.png" width="768" alt="The settings window. A row of programs is at the top, a 3D touchpad with green dots under a finger is in the middle, and tiles to choose what each edge does are at the bottom.">
 
@@ -13,7 +13,7 @@ Slide one finger along an edge of your laptop's touchpad to change the volume, t
 | Bottom | Position in the video that is playing. Right goes forward, and the full edge covers the whole video. |
 | Top | Off. You can choose an action for it in Settings. |
 
-Each of the four edges can also scroll, zoom, change the track, press your own keyboard shortcuts, or do nothing.
+Each of the four edges can also scroll, zoom, change the track, press your own keyboard shortcuts, or do nothing. Taps do nothing until you choose an action for them, so they click as before.
 
 ## Install
 
@@ -28,31 +28,45 @@ If Windows has its own one-finger edge scrolling turned on, turn it off. The set
 
 ## Use
 
-Put one finger on an edge and slide along it. The cursor stays still until you lift the finger. Taps, clicks and two-finger scrolling work as before, and a second finger cancels the slide.
+Put one finger on an edge and slide along it. The cursor stays still until you lift the finger. Clicks, two-finger scrolling and taps without an action work as before, and a second finger cancels the slide.
 
 Click the taskbar icon and choose Settings to change:
 
 - what each edge does, how wide its strip is, and its direction
+- what a tap on each edge and corner does
 - whether brightness controls the laptop screen, an external monitor or both
-- what the edges do in one program, and the programs where gestures are off, such as games
+- what the edges and corners do in one program, and the programs where gestures are off, such as games
 - the level bar on the screen, and starting with Windows
 
-Changes work on the next slide. The settings are saved in `%APPDATA%\touchpad\config.toml`, which you can also edit by hand.
+Changes work on the next touch. The settings are saved in `%APPDATA%\touchpad\config.toml`, which you can also edit by hand.
+
+### Taps
+
+Choose an edge in settings and open Tap, or click a corner. A tap can mute, play or pause, go to the next or previous track, or press a keyboard shortcut.
+
+- A tap is one finger that lifts within a quarter of a second and moves less than 2 mm, without pressing the pad down.
+- A tap within 12 mm of an edge belongs to that edge. A tap within 12 mm of two edges belongs to that corner. The width of the strip for slides does not matter.
+- A tap with an action does not click. A tap without one clicks as before, and pressing the pad down always clicks.
+- Taps are left alone while the app is paused, in a program where gestures are off, and while you hold a mouse button down.
 
 ### Settings for one program
 
-The row at the top of the settings window starts with **All**, which is the normal setup. Choose a program in the row to change what its edges do.
+The row at the top of the settings window starts with **All**, which is the normal setup. Choose a program in the row to change what its edges and corners do.
 
 - The plus button lists the programs that are open now. Choose one to add it. With a program selected, the same menu ends with a line that removes it. If the row is full, the last programs move into a button such as `+3`, and its menu lists them.
-- A program changes only what you set. The rest follows All, and a later change there reaches the program too. A choice that comes from All has a dashed outline, and an edge with a change has a green dot on the touchpad. Undo removes the changes of the selected edge.
+- A program changes only what you set. The rest follows All, and a later change there reaches the program too. A choice that comes from All has a dashed outline, and an edge or corner with a change has a green dot on the touchpad. Undo removes the changes of the open page, Slide or Tap.
 - The switch under the touchpad turns gestures off in the program. This is how you turn them off in a game.
-- The program in front when a finger lands decides the settings for that slide. Two programs with the same file name, such as Chrome and Helium, get their own settings if you add both.
+- The program in front when a finger lands decides the settings for that slide or tap. Two programs with the same file name, such as Chrome and Helium, get their own settings if you add both.
 
 In the file, each program is an entry under `[[apps]]`. An old `disabled_apps` list still works, and the settings window moves its names into `[[apps]]` the next time it saves.
 
 ## Known limits
 
 - Gestures may not work while a program that runs as administrator is in front.
+- A tap within 12 mm of an edge or corner that has a tap action no longer clicks. A click from a separate mouse at the same moment as such a tap can be lost too.
+- Right after another touch, a tap runs its action even while you hold a mouse button down.
+- A palm or thumb that brushes an edge while you type could count as a tap. Taps have not been tested with real typing.
+- Under 1 mm from an edge, Windows ignores most taps itself. A tap action still works there.
 - Store apps share `ApplicationFrameHost.exe`, so they count as one program.
 - A video in a player that does not share its length with Windows moves with the arrow keys instead.
 - Browsers may not share muted or very short videos, so the bottom edge does nothing for those.

@@ -6,10 +6,13 @@ use std::mem::discriminant;
 use windows::core::{PCWSTR, w};
 
 use super::icons::{self, Icon};
-use super::pad::{EDGES, Pad, PadColors, Widths};
+use super::pad::{CORNERS, EDGES, Pad, PadColors, Shown, Widths};
 use crate::canvas::{Align, Canvas, Point, Rect, Style};
-use crate::config::{Action, App, Config, EdgeChange, EdgeSettings, Screen, without_numbers};
-use crate::gesture::{Contact, Edge};
+use crate::config::{
+    Action, App, Config, EdgeChange, EdgeSettings, Screen, TapAction, without_numbers,
+};
+use crate::gesture::{Contact, Corner, Edge, Spot};
+use crate::shortcut::Shortcut;
 
 pub const WIDTH: f32 = 720.0;
 pub const HEIGHT: f32 = 600.0;
@@ -25,7 +28,9 @@ pub const FONT_FILES: [&[u8]; 2] = [
     include_bytes!("../../assets/fonts/ArchivoExpanded-ExtraBold.ttf"),
 ];
 
+/// How wide and high a label is. The line about taps makes an edge's higher.
 const LABEL: Point = (150.0, 44.0);
+const TAP_LINE: f32 = 16.0;
 
 const SLIDER: Rect = rect(440.0, 456.0, 256.0, 30.0);
 const KNOB: f32 = 18.0;
@@ -42,13 +47,57 @@ const NAME_BUTTON: f32 = 180.0;
 const NAME_EXTRA: f32 = 46.0;
 /// Where the name starts in the button of the selected program.
 const NAME_X: f32 = 31.0;
-const STATUS: Rect = rect(24.0, 394.0, 206.0, 20.0);
-const UNDO: Rect = rect(236.0, 390.0, 54.0, 28.0);
+const SLIDE_PAGE: Rect = rect(24.0, 388.0, 80.0, 30.0);
+const TAP_PAGE: Rect = rect(110.0, 388.0, 80.0, 30.0);
+/// What a corner has in place of the buttons of the pages.
+const CORNER_NOTE: Rect = rect(24.0, 394.0, 176.0, 20.0);
+const STATUS: Rect = rect(206.0, 394.0, 172.0, 20.0);
+const UNDO: Rect = rect(382.0, 390.0, 54.0, 28.0);
 const GESTURES: Rect = rect(440.0, 390.0, 256.0, 28.0);
 /// The settings that get faint when gestures are off in the selected program.
 const SETTINGS: Rect = rect(12.0, 424.0, 696.0, 168.0);
 /// The actions are in rows of this many.
 const COLUMNS: usize = 4;
+/// Every place that can be selected, clockwise from the left edge.
+const SPOTS: [Spot; 8] = [
+    Spot::Edge(Edge::Left),
+    Spot::Corner(Corner::TopLeft),
+    Spot::Edge(Edge::Top),
+    Spot::Corner(Corner::TopRight),
+    Spot::Edge(Edge::Right),
+    Spot::Corner(Corner::BottomRight),
+    Spot::Edge(Edge::Bottom),
+    Spot::Corner(Corner::BottomLeft),
+];
+
+/// Which of the two settings of a place the lower part of the window shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Page {
+    Slide,
+    Tap,
+}
+
+/// A choice on the Tap page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tile {
+    Mute,
+    PlayPause,
+    Next,
+    Previous,
+    Shortcut,
+    Off,
+}
+
+impl Tile {
+    const ALL: [Tile; 6] = [
+        Tile::Mute,
+        Tile::PlayPause,
+        Tile::Next,
+        Tile::Previous,
+        Tile::Shortcut,
+        Tile::Off,
+    ];
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Id {
@@ -61,8 +110,13 @@ pub enum Id {
     Undo,
     /// The switch for the gestures in the selected program.
     Gestures,
-    Edge(Edge),
+    /// An edge or a corner of the pad.
+    Spot(Spot),
+    Page(Page),
     Action(Action),
+    Tap(Tile),
+    /// The field with the keys that a tap presses.
+    TapKeys,
     Width,
     /// Whether the direction is reversed.
     Direction(bool),
@@ -79,7 +133,9 @@ pub struct View {
     pub config: Config,
     /// The program that the settings are for, or `None` for the normal setup.
     pub app: Option<usize>,
-    pub selected: Edge,
+    pub spot: Spot,
+    /// The page that an edge shows. A corner only has the Tap page.
+    edge_page: Page,
     /// Whether the settings for all edges replace the ones for one edge.
     pub general: bool,
     pub hover: Option<Id>,
@@ -205,7 +261,8 @@ impl View {
         let mut view = Self {
             config,
             app: None,
-            selected: Edge::Left,
+            spot: Spot::Edge(Edge::Left),
+            edge_page: Page::Slide,
             general: false,
             hover: None,
             focus: Id::App(None),
@@ -252,18 +309,92 @@ impl View {
         self.pad.is_resizing(&self.widths())
     }
 
+    /// The edge that the Slide page is about. A corner has no Slide page.
+    fn selected_edge(&self) -> Edge {
+        match self.spot {
+            Spot::Edge(edge) => edge,
+            Spot::Corner(_) => Edge::Left,
+        }
+    }
+
+    pub fn page(&self) -> Page {
+        match self.spot {
+            Spot::Edge(_) => self.edge_page,
+            Spot::Corner(_) => Page::Tap,
+        }
+    }
+
+    /// Selects an edge or a corner of the pad.
+    pub fn select_spot(&mut self, spot: Spot) {
+        self.spot = spot;
+        self.general = false;
+        self.capturing = None;
+    }
+
+    pub fn open_page(&mut self, page: Page) {
+        self.edge_page = page;
+        self.general = false;
+        self.capturing = None;
+    }
+
     /// The settings of the selected edge, with the changes of the selected program.
     pub fn edge(&self) -> EdgeSettings {
-        self.config.edge_in(self.app, self.selected)
+        self.config.edge_in(self.app, self.selected_edge())
     }
 
     /// Changes the selected edge of the selected program, or of the normal setup.
     pub fn set(&mut self, change: EdgeChange) {
-        self.config.set_edge(self.app, self.selected, change);
+        if let Spot::Edge(edge) = self.spot {
+            self.config.set_edge(self.app, edge, change);
+        }
+    }
+
+    /// What a tap at the selected spot does in the selected program.
+    pub fn tap(&self) -> TapAction {
+        self.config.tap_in(self.app, self.spot)
+    }
+
+    pub fn choose_tap(&mut self, tile: Tile) {
+        let action = match tile {
+            Tile::Mute => TapAction::Mute,
+            Tile::PlayPause => TapAction::PlayPause,
+            Tile::Next => TapAction::Next,
+            Tile::Previous => TapAction::Previous,
+            Tile::Shortcut => match self.tap() {
+                keys @ TapAction::Shortcut(_) => keys,
+                // The app needs keys. These are the ones of the normal setup.
+                _ => match Shortcut::try_from("Ctrl+Tab".to_string()) {
+                    Ok(keys) => TapAction::Shortcut(keys),
+                    Err(_) => return,
+                },
+            },
+            Tile::Off => TapAction::Off,
+        };
+        self.config.set_tap(self.app, self.spot, Some(action));
+    }
+
+    /// Gives a recorded shortcut to the field that waited for it.
+    pub fn record(&mut self, field: Id, shortcut: Shortcut) {
+        let mut change = EdgeChange::default();
+        match field {
+            Id::Forward => change.forward = Some(shortcut),
+            Id::Back => change.back = Some(shortcut),
+            Id::TapKeys => {
+                let action = TapAction::Shortcut(shortcut);
+                return self.config.set_tap(self.app, self.spot, Some(action));
+            }
+            _ => return,
+        }
+        self.set(change);
     }
 
     fn widths(&self) -> Widths {
         widths(&self.config, self.app)
+    }
+
+    /// Which corners have an action, in the order of `CORNERS`.
+    fn corner_taps(&self) -> [bool; 4] {
+        CORNERS.map(|corner| self.config.tap_in(self.app, Spot::Corner(corner)) != TapAction::Off)
     }
 
     /// What a program changes in an edge, or `None` if it changes nothing.
@@ -272,16 +403,31 @@ impl View {
         Some(app.edge(edge)).filter(|change| **change != EdgeChange::default())
     }
 
-    /// What the selected program changes in the selected edge.
-    fn change(&self) -> Option<&EdgeChange> {
-        self.change_in(self.selected)
+    /// Whether the selected program changes what a tap at this spot does.
+    fn changes_tap(&self, spot: Spot) -> bool {
+        let app = self.app.and_then(|i| self.config.apps.get(i));
+        app.is_some_and(|app| app.tap(spot).is_some())
     }
 
-    /// Removes the changes of the selected program in the selected edge.
+    /// Whether the selected program changes what the open page shows.
+    fn is_changed(&self) -> bool {
+        match self.page() {
+            Page::Slide => self.change_in(self.selected_edge()).is_some(),
+            Page::Tap => self.changes_tap(self.spot),
+        }
+    }
+
+    /// Removes the changes of the selected program in the open page.
     pub fn undo(&mut self) {
-        let app = self.app.and_then(|i| self.config.apps.get_mut(i));
-        if let Some(app) = app {
-            *app.edge_mut(self.selected) = EdgeChange::default();
+        match (self.page(), self.spot) {
+            (Page::Slide, Spot::Edge(edge)) => {
+                let app = self.app.and_then(|i| self.config.apps.get_mut(i));
+                if let Some(app) = app {
+                    *app.edge_mut(edge) = EdgeChange::default();
+                }
+            }
+            _ if self.app.is_some() => self.config.set_tap(self.app, self.spot, None),
+            _ => {}
         }
     }
 
@@ -464,7 +610,7 @@ impl View {
     pub fn begin_drag(&mut self, x: f32) {
         self.drag = Some(Drag {
             app: self.app,
-            edge: self.selected,
+            edge: self.selected_edge(),
             before: self.config.clone(),
         });
         self.drag_to(x);
@@ -534,15 +680,26 @@ impl View {
             .collect();
         all.extend(row.more.map(|(r, _)| (Id::More, r)));
         all.push((Id::Add, row.add));
-        all.extend(
-            [Edge::Left, Edge::Top, Edge::Right, Edge::Bottom]
-                .map(|edge| (Id::Edge(edge), self.label(edge).0)),
-        );
-        if self.app.is_some() && !self.general {
-            if self.change().is_some() {
-                all.push((Id::Undo, UNDO));
+        all.extend(SPOTS.map(|spot| {
+            let place = match (self.label(spot), spot) {
+                (Some((place, _)), _) => place,
+                (None, Spot::Corner(corner)) => self.pad.spot_box(corner),
+                // An edge always has a label.
+                (None, Spot::Edge(_)) => rect(0.0, 0.0, 0.0, 0.0),
+            };
+            (Id::Spot(spot), place)
+        }));
+        if !self.general {
+            if matches!(self.spot, Spot::Edge(_)) {
+                all.push((Id::Page(Page::Slide), SLIDE_PAGE));
+                all.push((Id::Page(Page::Tap), TAP_PAGE));
             }
-            all.push((Id::Gestures, GESTURES));
+            if self.app.is_some() {
+                if self.is_changed() {
+                    all.push((Id::Undo, UNDO));
+                }
+                all.push((Id::Gestures, GESTURES));
+            }
         }
         if self.general {
             for (i, screen) in SCREENS.into_iter().enumerate() {
@@ -551,11 +708,16 @@ impl View {
             }
             all.push((Id::LevelBar, rect(380.0, 446.0, 300.0, 38.0)));
             all.push((Id::Startup, rect(380.0, 496.0, 300.0, 38.0)));
+        } else if self.page() == Page::Tap {
+            for (i, tile) in Tile::ALL.into_iter().enumerate() {
+                all.push((Id::Tap(tile), tile_place(i)));
+            }
+            if matches!(self.tap(), TapAction::Shortcut(_)) {
+                all.push((Id::TapKeys, rect(440.0, 464.0, 256.0, 38.0)));
+            }
         } else {
             for (i, action) in Action::ALL.into_iter().enumerate() {
-                let x = 24.0 + (i % COLUMNS) as f32 * 100.0;
-                let y = 432.0 + (i / COLUMNS) as f32 * 74.0;
-                all.push((Id::Action(action), rect(x, y, 92.0, 66.0)));
+                all.push((Id::Action(action), tile_place(i)));
             }
             let action = self.edge().action;
             if action != Action::Off {
@@ -579,29 +741,38 @@ impl View {
         all
     }
 
-    /// The place of an edge's label, and the line that leads to it.
-    fn label(&self, edge: Edge) -> (Rect, [Point; 3]) {
-        let callout = self.pad.callout(edge);
-        let (w, h) = LABEL;
-        let (mut bend_x, bend_y) = callout.bend;
-        let x = if callout.to_right {
-            bend_x + 22.0
-        } else {
-            bend_x - 22.0 - w
+    /// The place of a spot's label, and the line that leads to it. A corner
+    /// without a tap has a label only while it is selected, or if the selected
+    /// program turned its tap off.
+    fn label(&self, spot: Spot) -> Option<(Rect, [Point; 3])> {
+        let taps = self.config.tap_in(self.app, spot) != TapAction::Off;
+        let (start, to_right, height) = match spot {
+            Spot::Edge(edge) => {
+                let callout = self.pad.callout(edge);
+                let height = if taps { LABEL.1 + TAP_LINE } else { LABEL.1 };
+                (callout.start, callout.to_right, height)
+            }
+            Spot::Corner(corner) => {
+                if !taps && self.spot != spot && !self.changes_tap(spot) {
+                    return None;
+                }
+                let to_right = matches!(corner, Corner::TopRight | Corner::BottomRight);
+                (self.pad.spot_center(corner), to_right, LABEL.1)
+            }
         };
-        let x = x.clamp(20.0, WIDTH - 20.0 - w);
-        let y = (bend_y - 14.0).clamp(62.0, 372.0);
-        let text = if callout.to_right { x } else { x + w };
-        // A label at the side of the window pushes the bend back.
-        let end = if callout.to_right {
-            bend_x = bend_x.min(text - 14.0);
-            text - 6.0
+        let (gap, top) = label_row(spot);
+        // The text begins beside the start of the line and stays in the window.
+        let (text, x, width, out) = if to_right {
+            let text = start.0 + gap;
+            (text, text, LABEL.0.min(WIDTH - 12.0 - text), -1.0)
         } else {
-            bend_x = bend_x.max(text + 14.0);
-            text + 6.0
+            let text = start.0 - gap;
+            let x = (text - LABEL.0).max(20.0);
+            (text, x, text - x, 1.0)
         };
-        let line = [callout.start, (bend_x, y + 14.0), (end, y + 14.0)];
-        (rect(x, y, w, h), line)
+        let y = top + 14.0;
+        let line = [start, (text + 18.0 * out, y), (text + 6.0 * out, y)];
+        Some((rect(x, top, width, height), line))
     }
 
     pub fn place(&self, id: Id) -> Option<Rect> {
@@ -613,15 +784,19 @@ impl View {
         let mut controls = self.controls().into_iter();
         let control = controls.find(|&(_, r)| contains(r, x, y));
         control.map(|(id, _)| id).or_else(|| {
-            let edge = self.pad.hit((x, y), &self.widths());
-            edge.map(Id::Edge)
+            // A corner spot is small, so it goes before the bars.
+            let corner = self.pad.corner_at((x, y)).map(Spot::Corner);
+            let spot = corner.or_else(|| self.pad.hit((x, y), &self.widths()).map(Spot::Edge));
+            spot.map(Id::Spot)
         })
     }
 
     fn is_chosen(&self, id: Id) -> bool {
         match id {
             Id::App(app) => self.app == app,
-            Id::Edge(edge) => self.selected == edge,
+            Id::Spot(spot) => self.spot == spot,
+            Id::Page(page) => self.page() == page,
+            Id::Tap(tile) => tile_of(&self.tap()) == tile,
             Id::Action(action) => self.edge().action == action,
             Id::Direction(reversed) => self.edge().reversed == reversed,
             Id::General => self.general,
@@ -636,7 +811,10 @@ impl View {
         let Some(app) = self.app.and_then(|i| self.config.apps.get(i)) else {
             return false;
         };
-        let change = app.edge(self.selected);
+        if matches!(id, Id::Tap(_) | Id::TapKeys) {
+            return app.tap(self.spot).is_none();
+        }
+        let change = app.edge(self.selected_edge());
         match id {
             Id::Action(_) => change.action.is_none(),
             Id::Direction(_) => change.reversed.is_none(),
@@ -673,7 +851,7 @@ impl View {
         now.map_or(stops[0], |i| stops[(i + step) % stops.len()])
     }
 
-    /// The next choice in the same set. `row` moves to the row of actions below
+    /// The next choice in the same set. `row` moves to the row of tiles below
     /// or above.
     pub fn next_choice(&self, back: bool, row: bool) -> Id {
         let mut choices: Vec<_> = self.controls().into_iter().map(|(id, _)| id).collect();
@@ -682,9 +860,16 @@ impl View {
         let Some(now) = choices.iter().position(|id| *id == self.focus) else {
             return self.focus;
         };
-        let in_rows = matches!(self.focus, Id::Action(_));
-        let step = if row && in_rows { COLUMNS } else { 1 };
-        let step = if back { choices.len() - step } else { step };
+        if row && matches!(self.focus, Id::Action(_) | Id::Tap(_)) {
+            // There are two rows. The second one can be shorter.
+            let other = if now < COLUMNS {
+                now + COLUMNS
+            } else {
+                now - COLUMNS
+            };
+            return choices.get(other).copied().unwrap_or(self.focus);
+        }
+        let step = if back { choices.len() - 1 } else { 1 };
         choices[(now + step) % choices.len()]
     }
 
@@ -698,22 +883,20 @@ impl View {
             self.still = Some(self.draw_still(scale));
         }
         let mut canvas = copy(self.still.as_ref().unwrap());
-        let widths = self.widths();
-        self.pad.draw_moving(
-            &mut canvas,
-            &widths,
-            self.selected,
-            scale,
-            MARGIN,
-            &colors.pad,
-        );
+        let shown = Shown {
+            widths: self.widths(),
+            taps: self.corner_taps(),
+            selected: self.spot,
+        };
+        self.pad
+            .draw_moving(&mut canvas, &shown, scale, MARGIN, &colors.pad);
         let mut painter = Painter {
             canvas,
             scale,
             colors,
         };
-        for edge in EDGES {
-            self.draw_label(&mut painter, edge);
+        for spot in SPOTS {
+            self.draw_label(&mut painter, spot);
         }
         if let Some((place, name)) = self.tooltip() {
             let c = painter.colors;
@@ -760,26 +943,29 @@ impl View {
             p.text(problem, FONT, 12.0, Align::Center, place, colors.problem);
         }
         let controls = self.controls();
-        let mut heading = |text, x, y, h| {
-            let place = rect(x, y, 300.0, h);
-            p.text(text, BOLD, 13.0, Align::Left, place, colors.text);
-        };
         if self.general {
-            heading("Brightness changes", 40.0, 430.0, 18.0);
+            let place = rect(40.0, 430.0, 300.0, 18.0);
+            p.text(
+                "Brightness changes",
+                BOLD,
+                13.0,
+                Align::Left,
+                place,
+                colors.text,
+            );
+        } else if self.page() == Page::Tap {
+            draw_tap_text(&mut p, &self.tap());
         } else if self.edge().action != Action::Off {
             let place = rect(440.0, 434.0, 256.0, 18.0);
             p.text("Width", BOLD, 13.0, Align::Left, place, colors.text);
             let value = format!("{} mm", self.edge().width_mm);
             p.text(&value, BOLD, 13.0, Align::Right, place, colors.text);
+        } else {
+            note(&mut p, "This edge works like", "the rest of the pad.");
         }
-        if !self.general && self.edge().action == Action::Off {
-            for (text, y) in [
-                ("This edge works like", 484.0),
-                ("the rest of the pad.", 502.0),
-            ] {
-                let place = rect(440.0, y, 256.0, 18.0);
-                p.text(text, FONT, 12.5, Align::Center, place, colors.dim);
-            }
+        if !self.general && matches!(self.spot, Spot::Corner(_)) {
+            let text = "Corners only have a tap";
+            p.text(text, FONT, 12.0, Align::Left, CORNER_NOTE, colors.dim);
         }
         if self.app.is_some() && !self.general {
             self.draw_status(&mut p);
@@ -801,27 +987,31 @@ impl View {
         p.canvas
     }
 
-    /// Says whether the selected program changes the selected edge.
+    /// Says whether the selected program changes the open page.
     fn draw_status(&self, p: &mut Painter) {
         let c = p.colors;
         let name = self
             .app
             .and_then(|i| self.entries.get(i))
             .map_or("", |e| &e.name);
-        let (text, color) = match self.change() {
-            Some(_) => (format!("Changed for {name}"), c.touched),
-            None => ("Same as all apps".to_string(), c.dim),
+        let (text, color) = if self.is_changed() {
+            (format!("Changed for {name}"), c.touched)
+        } else {
+            ("Same as all apps".to_string(), c.dim)
         };
         p.text(&text, FONT, 12.0, Align::Left, STATUS, color);
     }
 
-    /// The line from a strip to the name of what it does.
-    fn draw_label(&self, p: &mut Painter, edge: Edge) {
+    /// The line from a strip or a corner spot to the name of what it does.
+    fn draw_label(&self, p: &mut Painter, spot: Spot) {
         let c = p.colors;
-        let (place, line) = self.label(edge);
-        let settings = self.config.edge_in(self.app, edge);
-        let bright = self.selected == edge || self.hover == Some(Id::Edge(edge));
-        let (name, line_color) = if self.pad.is_lit(edge) {
+        let Some((place, line)) = self.label(spot) else {
+            return;
+        };
+        let tap = self.config.tap_in(self.app, spot);
+        let bright = self.spot == spot || self.hover == Some(Id::Spot(spot));
+        let lit = matches!(spot, Spot::Edge(edge) if self.pad.is_lit(edge));
+        let (name, line_color) = if lit {
             (c.touched, c.touched)
         } else if bright {
             (c.text, c.text)
@@ -835,16 +1025,39 @@ impl View {
             3.4,
             line_color | 0xFF_00_00_00,
         );
-        let align = if place.x > x {
+        let align = if place.x > line[2].0 {
             Align::Left
         } else {
             Align::Right
         };
+        let (title, hint, tap_line, changed) = match spot {
+            Spot::Edge(edge) => {
+                let settings = self.config.edge_in(self.app, edge);
+                let tap_line = (tap != TapAction::Off).then(|| tap_hint(&tap));
+                let changed = self.change_in(edge).is_some() || self.changes_tap(spot);
+                (
+                    action_name(settings.action),
+                    hint(edge, &settings),
+                    tap_line,
+                    changed,
+                )
+            }
+            Spot::Corner(_) => (
+                tile_name(tile_of(&tap)),
+                tap_hint(&tap),
+                None,
+                self.changes_tap(spot),
+            ),
+        };
         let above = rect(place.x, place.y + 3.0, place.w, 21.0);
-        p.text(action_name(settings.action), BOLD, 17.0, align, above, name);
+        p.text(title, BOLD, 17.0, align, above, name);
         let below = rect(place.x, place.y + 24.0, place.w, 16.0);
-        p.text(&hint(edge, &settings), FONT, 11.5, align, below, c.dim);
-        if self.change_in(edge).is_some() {
+        p.text(&hint, FONT, 11.5, align, below, c.dim);
+        if let Some(tap_line) = tap_line {
+            let last = rect(place.x, place.y + 24.0 + TAP_LINE, place.w, 16.0);
+            p.text(&tap_line, FONT, 11.5, align, last, c.dim);
+        }
+        if changed {
             // The dot is where the text begins.
             let (dot, text) = match align {
                 Align::Right => (place.x + place.w - 3.5, place.x),
@@ -862,7 +1075,36 @@ impl View {
         let edge = self.edge();
         match id {
             // The labels are drawn with the parts that move.
-            Id::Edge(_) => {}
+            Id::Spot(_) => {}
+            Id::Page(page) => {
+                let color = p.button(place, 10.0, self.page() == page, hover);
+                let text = match page {
+                    Page::Slide => "Slide",
+                    Page::Tap => "Tap",
+                };
+                p.text(text, BOLD, 11.5, Align::Center, place, color);
+            }
+            Id::Tap(tile) => {
+                let color = p.button(place, 14.0, self.look(id), hover);
+                draw_tile(p, place, tile_icon(tile), tile_name(tile), color);
+            }
+            Id::TapKeys => {
+                let capturing = self.capturing == Some(id);
+                let text = if capturing {
+                    "Press the keys".to_string()
+                } else {
+                    self.tap().to_string()
+                };
+                let look = match (self.app.is_some(), self.is_inherited(id)) {
+                    _ if capturing => Look::Chosen,
+                    (true, true) => Look::Inherited,
+                    (true, false) => Look::Chosen,
+                    (false, _) => Look::Plain,
+                };
+                let color = p.button(place, 10.0, look, hover);
+                let inside = rect(place.x + 10.0, place.y, place.w - 20.0, place.h);
+                p.text(&text, BOLD, 12.0, Align::Center, inside, color);
+            }
             Id::App(None) => {
                 let color = p.button(place, 10.0, self.app.is_none(), hover);
                 p.text("All", BOLD, 11.5, Align::Center, place, color);
@@ -929,10 +1171,7 @@ impl View {
             Id::Close => p.icon_button(icons::CLOSE, place, false, hover),
             Id::Action(action) => {
                 let color = p.button(place, 14.0, self.look(id), hover);
-                let (x, y) = (place.x + 9.0, place.y + 10.0);
-                p.icon(action_icon(action), x, y, 21.0, color);
-                let name = rect(x, place.y + 41.0, place.w - 11.0, 16.0);
-                p.text(action_name(action), BOLD, 11.5, Align::Left, name, color);
+                draw_tile(p, place, action_icon(action), action_name(action), color);
             }
             Id::Width => {
                 let c = p.colors;
@@ -955,9 +1194,9 @@ impl View {
             }
             Id::Direction(reversed) => {
                 let color = p.button(place, 10.0, self.look(id), hover);
-                let (way, _) = directions(self.selected, reversed);
+                let (way, _) = directions(self.selected_edge(), reversed);
                 let text = if self.is_chosen(id) {
-                    result(self.selected, edge.action)
+                    result(self.selected_edge(), edge.action)
                 } else {
                     way
                 };
@@ -1003,11 +1242,112 @@ impl View {
                     _ => Look::Plain,
                 };
                 let color = p.button(place, 10.0, look, hover);
-                let (way, _) = directions(self.selected, reversed);
+                let (way, _) = directions(self.selected_edge(), reversed);
                 p.icon_and_text(way_icon(way), &text, place, color);
             }
         }
     }
+}
+
+/// Where the label of each spot is: how far to the side of the start of its
+/// line the text begins, and how far down the label is. Each side of the pad has
+/// four labels under each other.
+fn label_row(spot: Spot) -> (f32, f32) {
+    match spot {
+        Spot::Corner(Corner::TopLeft) => (30.0, 62.0),
+        Spot::Edge(Edge::Left) => (60.0, 124.0),
+        Spot::Corner(Corner::BottomLeft) => (14.0, 232.0),
+        Spot::Edge(Edge::Bottom) => (60.0, 294.0),
+        Spot::Edge(Edge::Top) => (55.0, 62.0),
+        Spot::Corner(Corner::TopRight) => (26.0, 148.0),
+        Spot::Edge(Edge::Right) => (55.0, 234.0),
+        Spot::Corner(Corner::BottomRight) => (40.0, 322.0),
+    }
+}
+
+/// The place of an action on either page.
+fn tile_place(i: usize) -> Rect {
+    let x = 24.0 + (i % COLUMNS) as f32 * 100.0;
+    let y = 432.0 + (i / COLUMNS) as f32 * 74.0;
+    rect(x, y, 92.0, 66.0)
+}
+
+fn draw_tile(p: &mut Painter, place: Rect, icon: Icon, name: &str, color: u32) {
+    let (x, y) = (place.x + 9.0, place.y + 10.0);
+    p.icon(icon, x, y, 21.0, color);
+    let below = rect(x, place.y + 41.0, place.w - 11.0, 16.0);
+    p.text(name, BOLD, 11.5, Align::Left, below, color);
+}
+
+/// Two dim lines in the space beside the tiles.
+fn note(p: &mut Painter, first: &str, second: &str) {
+    let dim = p.colors.dim;
+    for (text, y) in [(first, 484.0), (second, 502.0)] {
+        let place = rect(440.0, y, 256.0, 18.0);
+        p.text(text, FONT, 12.5, Align::Center, place, dim);
+    }
+}
+
+/// What the Tap page says beside its tiles.
+fn draw_tap_text(p: &mut Painter, tap: &TapAction) {
+    let c = p.colors;
+    match tap {
+        TapAction::Shortcut(_) => {
+            let place = rect(440.0, 434.0, 256.0, 18.0);
+            p.text("Keys to press", BOLD, 13.0, Align::Left, place, c.text);
+            let place = rect(440.0, 512.0, 256.0, 18.0);
+            let text = "Click to record other keys.";
+            p.text(text, FONT, 12.0, Align::Left, place, c.dim);
+        }
+        TapAction::Off => note(p, "A tap here clicks,", "as it does now."),
+        _ => note(p, "A tap here does this", "instead of a click."),
+    }
+}
+
+fn tile_of(tap: &TapAction) -> Tile {
+    match tap {
+        TapAction::Mute => Tile::Mute,
+        TapAction::PlayPause => Tile::PlayPause,
+        TapAction::Next => Tile::Next,
+        TapAction::Previous => Tile::Previous,
+        TapAction::Shortcut(_) => Tile::Shortcut,
+        TapAction::Off => Tile::Off,
+    }
+}
+
+fn tile_name(tile: Tile) -> &'static str {
+    match tile {
+        Tile::Mute => "Mute",
+        Tile::PlayPause => "Play",
+        Tile::Next => "Next",
+        Tile::Previous => "Previous",
+        Tile::Shortcut => "Shortcut",
+        Tile::Off => "Off",
+    }
+}
+
+fn tile_icon(tile: Tile) -> Icon {
+    match tile {
+        Tile::Mute => icons::MUTE,
+        Tile::PlayPause => icons::PLAY_PAUSE,
+        Tile::Next => icons::TRACK,
+        Tile::Previous => icons::PREVIOUS,
+        Tile::Shortcut => icons::KEYS,
+        Tile::Off => icons::OFF,
+    }
+}
+
+/// What a tap does, for the line under a name.
+fn tap_hint(tap: &TapAction) -> String {
+    let text = match tap {
+        TapAction::Mute => "Tap to mute",
+        TapAction::PlayPause => "Tap to pause",
+        TapAction::Next => "Tap for next track",
+        TapAction::Previous => "Tap for previous",
+        TapAction::Shortcut(keys) => return format!("Tap for {keys}"),
+        TapAction::Off => "Tap still clicks",
+    };
+    text.to_string()
 }
 
 fn widths(config: &Config, app: Option<usize>) -> Widths {
@@ -1319,6 +1659,17 @@ mod tests {
     use super::*;
 
     const PAD: (f64, f64) = (117.0, 72.0);
+    /// The sizes of touchpads that the labels have to fit.
+    const PADS: [(f64, f64); 5] = [
+        (117.0, 72.0),
+        (160.0, 100.0),
+        (90.0, 60.0),
+        (150.0, 75.0),
+        (170.0, 110.0),
+    ];
+    const LEFT: Spot = Spot::Edge(Edge::Left);
+    const TOP_RIGHT: Spot = Spot::Corner(Corner::TopRight);
+    const BOTTOM_LEFT: Spot = Spot::Corner(Corner::BottomLeft);
 
     fn fonts() {
         static ADDED: Once = Once::new();
@@ -1363,64 +1714,222 @@ mod tests {
         }
     }
 
+    fn shortcut(text: &str) -> Shortcut {
+        text.to_string().try_into().unwrap()
+    }
+
+    fn pressing(text: &str) -> TapAction {
+        TapAction::Shortcut(shortcut(text))
+    }
+
+    /// A program that changes the slide and the tap of every spot, so that
+    /// every label shows all of its lines.
+    fn every_label() -> Config {
+        let mut config = programs(1);
+        for spot in SPOTS {
+            config.set_tap(Some(0), spot, Some(pressing("Ctrl+Shift+PageDown")));
+            if let Spot::Edge(edge) = spot {
+                config.set_edge(Some(0), edge, change(Action::Track));
+            }
+        }
+        config
+    }
+
+    /// The space of a label, with the line above it that says what changed.
+    fn space(place: Rect) -> Rect {
+        rect(place.x, place.y - 17.0, place.w, place.h + 17.0)
+    }
+
+    fn apart(a: Rect, b: Rect) -> bool {
+        a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y
+    }
+
     #[test]
     fn a_click_finds_every_control() {
-        let mut view = view_with(programs(3));
-        view.config.left.action = Action::Shortcuts;
-        view.config.apps[0].left = change(Action::Zoom);
+        let mut config = programs(3);
+        config.left.action = Action::Shortcuts;
+        config.apps[0].left = change(Action::Zoom);
+        config.set_tap(None, LEFT, Some(TapAction::Mute));
+        config.set_tap(None, TOP_RIGHT, Some(TapAction::PlayPause));
+        config.set_tap(Some(0), BOTTOM_LEFT, Some(pressing("Ctrl+W")));
+        let mut view = view_with(config);
         for app in [None, Some(0), Some(1)] {
             view.select(app);
-            for general in [false, true] {
-                view.general = general;
-                for (id, r) in view.controls() {
-                    assert!(r.x >= 0.0 && r.x + r.w <= WIDTH, "{id:?}");
-                    assert!(r.y >= 0.0 && r.y + r.h <= HEIGHT, "{id:?}");
-                    let hit = view.hit(r.x + r.w / 2.0, r.y + r.h / 2.0);
-                    assert_eq!(hit, Some(id), "{app:?} {general}");
+            for (spot, page) in SPOTS
+                .into_iter()
+                .flat_map(|spot| [(spot, Page::Slide), (spot, Page::Tap)])
+            {
+                view.select_spot(spot);
+                view.open_page(page);
+                for general in [false, true] {
+                    view.general = general;
+                    for (id, r) in view.controls() {
+                        assert!(r.x >= 0.0 && r.x + r.w <= WIDTH, "{id:?}");
+                        assert!(r.y >= 0.0 && r.y + r.h <= HEIGHT, "{id:?}");
+                        let hit = view.hit(r.x + r.w / 2.0, r.y + r.h / 2.0);
+                        assert_eq!(hit, Some(id), "{app:?} {spot:?} {page:?} {general}");
+                    }
                 }
+            }
+            // The spot itself is found too, with or without a label.
+            for corner in CORNERS {
+                let (x, y) = view.pad.spot_center(corner);
+                assert_eq!(view.hit(x, y), Some(Id::Spot(Spot::Corner(corner))));
             }
         }
     }
 
     #[test]
     fn labels_do_not_cover_each_other_on_any_pad() {
-        for size in [(117.0, 72.0), (160.0, 100.0), (90.0, 60.0), (150.0, 75.0)] {
-            let view = View::new(Config::default(), size, true);
-            let places = EDGES.map(|edge| view.label(edge).0);
-            for (i, a) in places.iter().enumerate() {
-                for b in &places[..i] {
-                    let apart = a.x + a.w <= b.x
-                        || b.x + b.w <= a.x
-                        || a.y + a.h <= b.y
-                        || b.y + b.h <= a.y;
-                    assert!(apart, "{size:?}: {a:?} {b:?}");
+        for size in PADS {
+            let mut view = View::new(every_label(), size, true);
+            view.select(Some(0));
+            let places = SPOTS.map(|spot| space(view.label(spot).unwrap().0));
+            for (i, &a) in places.iter().enumerate() {
+                for &b in &places[..i] {
+                    assert!(apart(a, b), "{size:?}: {a:?} {b:?}");
                 }
+                for corner in CORNERS {
+                    let spot = view.pad.spot_box(corner);
+                    assert!(apart(a, spot), "{size:?}: {a:?} {corner:?}");
+                }
+                // Room for the longest of the fixed lines.
+                assert!(a.w >= 125.0, "{size:?}: {a:?}");
             }
         }
     }
 
     #[test]
     fn labels_stay_clear_of_the_row_and_the_status_line() {
-        for size in [
-            (117.0, 72.0),
-            (160.0, 100.0),
-            (90.0, 60.0),
-            (150.0, 75.0),
-            (170.0, 110.0),
-        ] {
-            let mut view = View::new(programs(2), size, true);
+        for size in PADS {
+            let mut view = View::new(every_label(), size, true);
             view.select(Some(0));
-            for edge in EDGES {
-                let (place, _) = view.label(edge);
-                // The line that says what changed is 14 pixels above the name.
-                assert!(place.y - 14.0 >= ROW.y + ROW.h + 4.0, "{size:?} {edge:?}");
-                // The text of the label ends 40 pixels below its top.
-                assert!(
-                    place.y + 40.0 <= STATUS.y - 2.0,
-                    "{size:?} {edge:?} {place:?}"
-                );
+            for spot in SPOTS {
+                let place = space(view.label(spot).unwrap().0);
+                assert!(place.y >= ROW.y + ROW.h + 4.0, "{size:?} {spot:?}");
+                // The line under the pad begins with the buttons of the pages.
+                assert!(place.y + place.h <= 386.0, "{size:?} {spot:?} {place:?}");
+                assert!(place.x >= 0.0 && place.x + place.w <= WIDTH, "{place:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_corner_has_a_label_only_if_it_taps_or_is_selected() {
+        let mut view = view();
+        assert!(view.label(TOP_RIGHT).is_none());
+        view.select_spot(TOP_RIGHT);
+        assert!(view.label(TOP_RIGHT).is_some());
+        view.select_spot(LEFT);
+        view.config.set_tap(None, TOP_RIGHT, Some(TapAction::Mute));
+        assert!(view.label(TOP_RIGHT).is_some());
+        // A program that turns it off shows that change.
+        view.config.apps = programs(1).apps;
+        view.select(Some(0));
+        view.config
+            .set_tap(Some(0), TOP_RIGHT, Some(TapAction::Off));
+        assert!(view.label(TOP_RIGHT).is_some());
+        view.select(None);
+        // Edges always have one, with a third line if they tap.
+        let top = Spot::Edge(Edge::Top);
+        let without = view.label(top).unwrap().0.h;
+        view.config.set_tap(None, top, Some(TapAction::Mute));
+        assert!(view.label(top).unwrap().0.h > without);
+    }
+
+    #[test]
+    fn a_tap_says_what_it_does() {
+        for (action, name, hint) in [
+            (TapAction::Mute, "Mute", "Tap to mute"),
+            (TapAction::PlayPause, "Play", "Tap to pause"),
+            (TapAction::Next, "Next", "Tap for next track"),
+            (TapAction::Previous, "Previous", "Tap for previous"),
+            (pressing("Ctrl+W"), "Shortcut", "Tap for Ctrl+W"),
+            (TapAction::Off, "Off", "Tap still clicks"),
+        ] {
+            assert_eq!(tile_name(tile_of(&action)), name);
+            assert_eq!(tap_hint(&action), hint);
+        }
+    }
+
+    #[test]
+    fn a_corner_opens_the_tap_page_and_an_edge_the_page_from_before() {
+        let mut view = view();
+        assert_eq!(view.page(), Page::Slide);
+        view.select_spot(TOP_RIGHT);
+        assert_eq!(view.page(), Page::Tap);
+        view.select_spot(Spot::Edge(Edge::Bottom));
+        assert_eq!(view.page(), Page::Slide);
+        view.open_page(Page::Tap);
+        view.select_spot(Spot::Edge(Edge::Right));
+        assert_eq!(view.page(), Page::Tap);
+        view.select_spot(TOP_RIGHT);
+        view.select_spot(LEFT);
+        assert_eq!(view.page(), Page::Tap);
+    }
+
+    #[test]
+    fn leaving_a_page_or_a_spot_ends_a_recording() {
+        let mut view = view();
+        view.capturing = Some(Id::Forward);
+        view.open_page(Page::Tap);
+        assert_eq!(view.capturing, None);
+        view.capturing = Some(Id::TapKeys);
+        view.select_spot(TOP_RIGHT);
+        assert_eq!(view.capturing, None);
+    }
+
+    #[test]
+    fn a_recorded_shortcut_goes_to_the_tap_of_the_spot_and_program() {
+        let mut view = view_with(programs(2));
+        view.select(Some(1));
+        view.select_spot(BOTTOM_LEFT);
+        view.choose_tap(Tile::Shortcut);
+        assert_eq!(view.tap(), pressing("Ctrl+Tab"));
+        view.record(Id::TapKeys, shortcut("Ctrl+W"));
+        assert_eq!(
+            view.config.apps[1].tap(BOTTOM_LEFT),
+            Some(&pressing("Ctrl+W"))
+        );
+        assert_eq!(view.config.apps[0].tap(BOTTOM_LEFT), None);
+        assert_eq!(view.config.tap(BOTTOM_LEFT), &TapAction::Off);
+        // Choosing the tile again keeps the keys.
+        view.choose_tap(Tile::Shortcut);
+        assert_eq!(view.tap(), pressing("Ctrl+W"));
+
+        // Without a program, it is the normal setup.
+        view.select(None);
+        let top = Spot::Edge(Edge::Top);
+        view.select_spot(top);
+        view.record(Id::TapKeys, shortcut("Alt+Left"));
+        assert_eq!(view.config.tap(top), &pressing("Alt+Left"));
+        // The fields of the Slide page still go to the edge.
+        view.record(Id::Back, shortcut("Win+D"));
+        assert_eq!(view.config.top.back, Some(shortcut("Win+D")));
+        assert_eq!(view.config.tap(top), &pressing("Alt+Left"));
+    }
+
+    #[test]
+    fn undo_is_about_the_open_page() {
+        let mut view = view_with(programs(1));
+        view.config.set_tap(None, LEFT, Some(TapAction::Next));
+        view.select(Some(0));
+        view.set(change(Action::Zoom));
+        view.open_page(Page::Tap);
+        // A program can turn off a tap of the normal setup.
+        view.choose_tap(Tile::Off);
+        assert_eq!(view.tap(), TapAction::Off);
+        assert_eq!(view.config.apps[0].tap(LEFT), Some(&TapAction::Off));
+        view.undo();
+        assert_eq!(view.config.apps[0].tap(LEFT), None);
+        assert_eq!(view.tap(), TapAction::Next);
+        assert_eq!(view.config.apps[0].left.action, Some(Action::Zoom));
+
+        view.choose_tap(Tile::Mute);
+        view.open_page(Page::Slide);
+        view.undo();
+        assert_eq!(view.config.apps[0].left, EdgeChange::default());
+        assert_eq!(view.config.apps[0].tap(LEFT), Some(&TapAction::Mute));
     }
 
     #[test]
@@ -1430,6 +1939,9 @@ mod tests {
         let chosen =
             controls.filter(|&id| same_group(id, Id::Direction(false)) && view.is_chosen(id));
         assert_eq!(chosen.count(), 1);
+        let mut view = view;
+        view.open_page(Page::Tap);
+        assert!(view.is_chosen(Id::Tap(Tile::Off)));
     }
 
     #[test]
@@ -1438,6 +1950,17 @@ mod tests {
             let mut config = Config::default();
             config.left.width_mm = f64::from(width);
             assert_eq!(config.left.check("left"), Ok(()), "{width} mm");
+        }
+        for app in [None, Some(0)] {
+            for spot in SPOTS {
+                for tile in Tile::ALL {
+                    let mut view = view_with(programs(1));
+                    view.select(app);
+                    view.select_spot(spot);
+                    view.choose_tap(tile);
+                    assert_eq!(view.config.round_trip(), Ok(view.config.clone()));
+                }
+            }
         }
     }
 
@@ -1475,6 +1998,10 @@ mod tests {
         assert!(view.place(Id::Width).is_none());
         assert_eq!(view.next_choice(true, false), Id::Width);
         assert_eq!(view.next_choice(false, false), Id::Width);
+        // The Tap page has no slider.
+        view.config.left.action = Action::Volume;
+        view.open_page(Page::Tap);
+        assert!(view.place(Id::Width).is_none());
     }
 
     /// The stops of Tab in order, starting at the first one.
@@ -1496,22 +2023,75 @@ mod tests {
     #[test]
     fn tab_visits_each_setting_once() {
         let mut view = view();
-        let stops = tab_stops(&mut view);
-        let kinds: Vec<_> = stops.iter().map(discriminant).collect();
-        for (i, kind) in kinds.iter().enumerate() {
-            assert!(!kinds[..i].contains(kind), "{stops:?}");
+        for (spot, page) in SPOTS
+            .into_iter()
+            .flat_map(|spot| [(spot, Page::Slide), (spot, Page::Tap)])
+        {
+            view.select_spot(spot);
+            view.open_page(page);
+            let stops = tab_stops(&mut view);
+            let kinds: Vec<_> = stops.iter().map(discriminant).collect();
+            for (i, kind) in kinds.iter().enumerate() {
+                assert!(!kinds[..i].contains(kind), "{stops:?}");
+            }
+            assert_eq!(stops[0], Id::App(None));
+            assert_eq!(stops[1], Id::Add);
+            assert_eq!(stops[2], Id::Spot(spot));
+            // A corner has no pages to choose from.
+            let pages = stops.iter().any(|s| matches!(s, Id::Page(_)));
+            assert_eq!(pages, matches!(spot, Spot::Edge(_)));
+            if pages {
+                assert_eq!(stops[3], Id::Page(page));
+            }
+            let tile = if view.page() == Page::Tap {
+                Id::Tap(Tile::Off)
+            } else {
+                Id::Action(view.edge().action)
+            };
+            assert!(stops.contains(&tile), "{spot:?} {page:?} {stops:?}");
+            assert_eq!(view.next_group(true), *stops.last().unwrap());
+            assert_eq!(*stops.last().unwrap(), Id::Close);
         }
-        assert_eq!(stops[0], Id::App(None));
-        assert_eq!(stops[1], Id::Add);
-        assert_eq!(stops[2], Id::Edge(Edge::Left));
-        assert!(stops.contains(&Id::Action(Action::Volume)));
-        assert_eq!(view.next_group(true), *stops.last().unwrap());
-        assert_eq!(*stops.last().unwrap(), Id::Close);
-        view.focus = Id::Edge(Edge::Left);
-        assert_eq!(view.next_choice(false, true), Id::Edge(Edge::Top));
+
+        // Arrow keys go around the pad clockwise.
+        view.select_spot(LEFT);
+        view.open_page(Page::Slide);
+        view.focus = Id::Spot(LEFT);
+        let around = [
+            Spot::Corner(Corner::TopLeft),
+            Spot::Edge(Edge::Top),
+            TOP_RIGHT,
+            Spot::Edge(Edge::Right),
+            Spot::Corner(Corner::BottomRight),
+            Spot::Edge(Edge::Bottom),
+            BOTTOM_LEFT,
+            LEFT,
+        ];
+        for spot in around {
+            let next = view.next_choice(false, false);
+            assert_eq!(next, Id::Spot(spot));
+            view.focus = next;
+        }
         view.focus = Id::Action(Action::Brightness);
         assert_eq!(view.next_choice(false, true), Id::Action(Action::Zoom));
         assert_eq!(view.next_choice(true, false), Id::Action(Action::Volume));
+        view.focus = Id::Page(Page::Slide);
+        assert_eq!(view.next_choice(false, false), Id::Page(Page::Tap));
+
+        view.open_page(Page::Tap);
+        for (from, to) in [
+            (Tile::Mute, Tile::Shortcut),
+            (Tile::Shortcut, Tile::Mute),
+            (Tile::PlayPause, Tile::Off),
+            // There is nothing below this one.
+            (Tile::Next, Tile::Next),
+        ] {
+            view.focus = Id::Tap(from);
+            assert_eq!(view.next_choice(false, true), Id::Tap(to), "{from:?}");
+        }
+        assert!(!tab_stops(&mut view).contains(&Id::TapKeys));
+        view.choose_tap(Tile::Shortcut);
+        assert!(tab_stops(&mut view).contains(&Id::TapKeys));
     }
 
     #[test]
@@ -1531,8 +2111,9 @@ mod tests {
         let at = |id| stops.iter().position(|&s| s == id).unwrap();
         // The row first, then the edges, then Undo and the switch, then the rest.
         assert!(at(Id::App(Some(2))) < at(Id::More) && at(Id::More) < at(Id::Add));
-        assert!(at(Id::Add) < at(Id::Edge(Edge::Left)));
-        assert!(at(Id::Edge(Edge::Left)) < at(Id::Undo));
+        assert!(at(Id::Add) < at(Id::Spot(LEFT)));
+        assert!(at(Id::Spot(LEFT)) < at(Id::Page(Page::Slide)));
+        assert!(at(Id::Page(Page::Slide)) < at(Id::Undo));
         assert_eq!(at(Id::Undo) + 1, at(Id::Gestures));
         let actions = stops
             .iter()
@@ -1544,6 +2125,16 @@ mod tests {
         view.focus = Id::App(Some(2));
         let next = view.next_choice(false, false);
         assert!(matches!(next, Id::App(Some(i)) if i != 2));
+
+        // The change is on the Slide page, so the Tap page has nothing to undo.
+        view.open_page(Page::Tap);
+        assert!(!tab_stops(&mut view).contains(&Id::Undo));
+        view.choose_tap(Tile::Mute);
+        let stops = tab_stops(&mut view);
+        let at = |id| stops.iter().position(|&s| s == id).unwrap();
+        assert!(at(Id::Page(Page::Tap)) < at(Id::Undo));
+        assert_eq!(at(Id::Undo) + 1, at(Id::Gestures));
+        assert!(at(Id::Gestures) < at(Id::Tap(Tile::Mute)));
 
         // Neither control exists while the general settings are open.
         view.general = true;
@@ -1653,7 +2244,7 @@ mod tests {
     #[test]
     fn a_change_in_a_program_leaves_the_normal_setup_alone() {
         let mut view = view_with(programs(2));
-        view.selected = Edge::Bottom;
+        view.select_spot(Spot::Edge(Edge::Bottom));
         let normal = view.config.clone();
         view.select(Some(1));
         view.set(change(Action::Zoom));
@@ -1667,9 +2258,9 @@ mod tests {
         assert_eq!(view.config.apps[1].left, EdgeChange::default());
 
         // Another edge is not changed, and a later change of the normal width reaches it.
-        view.selected = Edge::Left;
+        view.select_spot(LEFT);
         assert_eq!(view.edge(), normal.left);
-        view.selected = Edge::Bottom;
+        view.select_spot(Spot::Edge(Edge::Bottom));
         view.config.bottom.sensitivity = 2.0;
         assert_eq!(view.edge().sensitivity, 2.0);
 
@@ -1678,9 +2269,9 @@ mod tests {
         assert_eq!(view.config.apps[1].bottom, EdgeChange::default());
         // Undo changes only the selected edge of the selected program.
         view.set(change(Action::Zoom));
-        view.selected = Edge::Right;
+        view.select_spot(Spot::Edge(Edge::Right));
         view.set(change(Action::Track));
-        view.selected = Edge::Bottom;
+        view.select_spot(Spot::Edge(Edge::Bottom));
         view.undo();
         assert_eq!(view.config.apps[1].right.action, Some(Action::Track));
         assert_eq!(view.config.apps[1].bottom, EdgeChange::default());
@@ -1734,7 +2325,7 @@ mod tests {
         view.select(Some(1));
         view.begin_drag(view.knob(8.0).0);
         view.select(Some(0));
-        view.selected = Edge::Right;
+        view.select_spot(TOP_RIGHT);
         view.drag_to(view.knob(25.0).0);
         assert_eq!(view.end_drag(), Some(true));
         assert_eq!(view.config.apps[1].left.width_mm, Some(25.0));
@@ -1853,13 +2444,13 @@ mod tests {
         let mut dots = light(true);
         press(&mut dots, 55.0, 34.0);
         let mut strip = light(true);
-        strip.selected = Edge::Right;
+        strip.spot = Spot::Edge(Edge::Right);
         press(&mut strip, 113.0, 30.0);
         let mut bright = light(false);
         bright.general = true;
         press(&mut bright, 40.0, 40.0);
         let mut keys = light(false);
-        keys.selected = Edge::Bottom;
+        keys.spot = Spot::Edge(Edge::Bottom);
         keys.config.right.action = Action::Off;
         keys.config.bottom = EdgeSettings {
             action: Action::Shortcuts,
@@ -1873,7 +2464,7 @@ mod tests {
         keys.problem = Some("The settings file was edited and has a mistake.".into());
         press(&mut keys, 60.0, 68.0);
         let mut widths = light(true);
-        widths.selected = Edge::Right;
+        widths.spot = Spot::Edge(Edge::Right);
         widths.config.left.width_mm = 3.0;
         widths.config.right.width_mm = 24.0;
         widths.config.right.action = Action::Track;
@@ -1883,7 +2474,7 @@ mod tests {
         let mut off = light(false);
         off.config.left.action = Action::Off;
         let mut wide = light(true);
-        wide.selected = Edge::Bottom;
+        wide.spot = Spot::Edge(Edge::Bottom);
         wide.config.right.width_mm = 23.0;
         wide.config.bottom.width_mm = 23.0;
         wide.config.top.action = Action::Track;
@@ -1927,13 +2518,13 @@ mod tests {
         };
         let mut app = with_programs(4, true);
         app.select(Some(1));
-        app.selected = Edge::Bottom;
+        app.spot = Spot::Edge(Edge::Bottom);
         app.set(change(Action::Zoom));
         app.hover = Some(Id::App(Some(2)));
         while app.step(0.016, true) {}
         let mut same = with_programs(4, false);
         same.select(Some(0));
-        same.selected = Edge::Right;
+        same.spot = Spot::Edge(Edge::Right);
         while same.step(0.016, true) {}
         let mut gestures_off = with_programs(4, true);
         gestures_off.select(Some(3));
@@ -1943,7 +2534,7 @@ mod tests {
         while gestures_off.step(0.016, true) {}
         let mut many = with_programs(12, true);
         many.select(Some(7));
-        many.selected = Edge::Top;
+        many.spot = Spot::Edge(Edge::Top);
         many.set(change(Action::Scroll));
         many.set(width(20.0));
         while many.step(0.016, true) {}
@@ -1954,6 +2545,37 @@ mod tests {
         many_light.show_focus = true;
         many_light.focus = Id::App(Some(0));
         while many_light.step(0.016, true) {}
+        let mut tap = light(true);
+        tap.config.set_tap(None, LEFT, Some(TapAction::Mute));
+        tap.open_page(Page::Tap);
+        press(&mut tap, 3.0, 36.0);
+        press(&mut tap, 3.0, 36.0);
+        let mut corner = light(false);
+        corner
+            .config
+            .set_tap(None, TOP_RIGHT, Some(TapAction::PlayPause));
+        for (spot, action) in [
+            (LEFT, TapAction::Mute),
+            (Spot::Edge(Edge::Top), TapAction::Next),
+            (Spot::Edge(Edge::Right), TapAction::Previous),
+            (Spot::Edge(Edge::Bottom), TapAction::PlayPause),
+            (Spot::Corner(Corner::TopLeft), pressing("Ctrl+W")),
+            (Spot::Corner(Corner::BottomRight), TapAction::Mute),
+            (BOTTOM_LEFT, TapAction::Next),
+        ] {
+            corner.config.set_tap(None, spot, Some(action));
+        }
+        corner.select_spot(TOP_RIGHT);
+        while corner.step(0.016, true) {}
+        let mut tap_app = with_programs(4, true);
+        tap_app.select(Some(1));
+        tap_app.select_spot(BOTTOM_LEFT);
+        tap_app.choose_tap(Tile::Shortcut);
+        tap_app.record(Id::TapKeys, shortcut("Ctrl+Shift+Tab"));
+        while tap_app.step(0.016, true) {}
+        let mut tap_off = light(true);
+        tap_off.select_spot(Spot::Corner(Corner::TopLeft));
+        tap_off.hover = Some(Id::Tap(Tile::Mute));
         for (name, mut view, scale) in [
             ("window-widths", widths, 1.0),
             ("window-off", off, 1.0),
@@ -1968,6 +2590,10 @@ mod tests {
             ("window-app-off", gestures_off, 1.0),
             ("window-many", many, 1.0),
             ("window-many-light", many_light, 1.5),
+            ("window-tap", tap, 1.0),
+            ("window-corner", corner, 1.0),
+            ("window-tap-app", tap_app, 1.0),
+            ("window-tap-off", tap_off, 1.0),
         ] {
             let begin = std::time::Instant::now();
             view.draw(scale);

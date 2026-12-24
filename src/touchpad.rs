@@ -92,6 +92,17 @@ impl Axis {
     }
 }
 
+/// Everything on the pad at one moment.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Touches {
+    /// Fingers only.
+    pub fingers: Vec<Contact>,
+    /// Whether a palm is on the pad.
+    pub palm: bool,
+    /// Whether the pad itself is pressed down.
+    pub pressed: bool,
+}
+
 pub struct Touchpad {
     pub device: HANDLE,
     /// Windows' parsed description of the report format.
@@ -165,17 +176,19 @@ impl Touchpad {
         self.y.length_mm
     }
 
-    /// Returns the fingers on the pad once a full set has arrived. Some
+    /// Returns what is on the pad once a full set of contacts has arrived. Some
     /// touchpads split one set over several reports.
-    pub fn read(&mut self, report: &mut [u8]) -> Option<Vec<Contact>> {
+    pub fn read(&mut self, report: &mut [u8]) -> Option<Touches> {
         let count = self.value(PAGE_DIGITIZER, 0, CONTACT_COUNT, report)?;
         self.frame.begin(count as usize);
+        let pressed = self.is_pressed(report);
+        self.frame.touches.pressed |= pressed;
         for i in 0..self.fingers.len() {
             if self.frame.missing == 0 {
                 break;
             }
-            let contact = self.finger(self.fingers[i], report);
-            self.frame.add(contact);
+            let touch = self.touch(self.fingers[i], report);
+            self.frame.add(touch);
         }
         self.frame.take()
     }
@@ -203,12 +216,6 @@ impl Touchpad {
     /// Windows' parsed description of the report format.
     pub fn format(&self) -> &[u64] {
         &self.format
-    }
-
-    /// Returns `None` for a finger that just lifted and for a resting palm.
-    fn finger(&self, link: u16, report: &mut [u8]) -> Option<Contact> {
-        self.touch(link, report)
-            .and_then(|(contact, confident)| confident.then_some(contact))
     }
 
     fn touch(&self, link: u16, report: &mut [u8]) -> Option<(Contact, bool)> {
@@ -263,11 +270,11 @@ impl Touchpad {
     }
 }
 
-/// Collects one set of fingers from one or more reports.
+/// Collects one set of contacts from one or more reports.
 #[derive(Default)]
 struct Frame {
     missing: usize,
-    contacts: Vec<Contact>,
+    touches: Touches,
 }
 
 impl Frame {
@@ -275,17 +282,23 @@ impl Frame {
     fn begin(&mut self, count: usize) {
         if count > 0 {
             self.missing = count;
-            self.contacts.clear();
+            self.touches = Touches::default();
         }
     }
 
-    fn add(&mut self, contact: Option<Contact>) {
+    /// Takes one contact, and whether the touchpad takes it for a finger. A
+    /// finger that just lifted is `None`.
+    fn add(&mut self, touch: Option<(Contact, bool)>) {
         self.missing -= 1;
-        self.contacts.extend(contact);
+        match touch {
+            Some((contact, true)) => self.touches.fingers.push(contact),
+            Some((_, false)) => self.touches.palm = true,
+            None => {}
+        }
     }
 
-    fn take(&mut self) -> Option<Vec<Contact>> {
-        (self.missing == 0).then(|| std::mem::take(&mut self.contacts))
+    fn take(&mut self) -> Option<Touches> {
+        (self.missing == 0).then(|| std::mem::take(&mut self.touches))
     }
 }
 
@@ -359,13 +372,31 @@ mod tests {
 
     #[test]
     fn a_set_split_over_two_reports_arrives_whole() {
-        let contact = |id| Some(Contact { id, x: 0.0, y: 0.0 });
+        let contact = |id, finger| Some((Contact { id, x: 0.0, y: 0.0 }, finger));
         let mut frame = Frame::default();
         frame.begin(2);
-        frame.add(contact(1));
+        frame.add(contact(1, true));
         assert_eq!(frame.take(), None);
         frame.begin(0);
-        frame.add(contact(2));
-        assert_eq!(frame.take().unwrap().len(), 2);
+        frame.add(contact(2, true));
+        assert_eq!(frame.take().unwrap().fingers.len(), 2);
+
+        // A palm or a press in either report stays with the set.
+        for palm_first in [true, false] {
+            frame.begin(2);
+            frame.touches.pressed |= palm_first;
+            frame.add(contact(1, !palm_first));
+            frame.begin(0);
+            frame.touches.pressed |= !palm_first;
+            frame.add(contact(2, palm_first));
+            let touches = frame.take().unwrap();
+            assert_eq!((touches.fingers.len(), touches.palm), (1, true));
+            assert!(touches.pressed);
+        }
+
+        // The next set starts clean.
+        frame.begin(1);
+        frame.add(None);
+        assert_eq!(frame.take(), Some(Touches::default()));
     }
 }

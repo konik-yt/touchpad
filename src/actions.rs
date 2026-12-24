@@ -1,15 +1,15 @@
-//! Runs the action chosen for an edge.
+//! Runs the actions chosen for slides and taps.
 
 use std::time::Instant;
 
-use windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY;
+use windows::Win32::UI::Input::KeyboardAndMouse::{VIRTUAL_KEY, VK_MEDIA_PLAY_PAUSE};
 
 use crate::bar::{Bar, Source};
 use crate::brightness::Brightness;
-use crate::config::{Action, Config, Screen};
+use crate::config::{Action, Config, Screen, TapAction};
 use crate::display;
 use crate::external::External;
-use crate::gesture::Edge;
+use crate::gesture::{Corner, Edge, Spot};
 use crate::keys;
 use crate::level::Slider;
 use crate::media::Media;
@@ -146,6 +146,29 @@ impl Actions {
         });
     }
 
+    /// Runs the action of a tap at a spot. `config` holds the settings for the
+    /// program in front.
+    pub fn tap(&mut self, spot: Spot, config: &Config) {
+        let edge = bar_edge(spot);
+        let show = |source| self.bar.begin(edge, config.level_bar.then_some(source));
+        match config.tap(spot) {
+            TapAction::Mute => {
+                show(Source::Volume);
+                self.volume.toggle_mute();
+                // The bar stays for a second, as after a slide.
+                self.bar.end();
+            }
+            TapAction::Next | TapAction::Previous => {
+                show(Source::NoTrack);
+                self.media.skip(*config.tap(spot) == TapAction::Next);
+                self.bar.end();
+            }
+            TapAction::PlayPause => keys::press(&[VK_MEDIA_PLAY_PAUSE]),
+            TapAction::Shortcut(shortcut) => keys::press(&shortcut.keys),
+            TapAction::Off => {}
+        }
+    }
+
     pub fn add(&mut self, finger_mm: f64, received: Instant) {
         let Some(slide) = &mut self.slide else {
             return;
@@ -197,6 +220,16 @@ impl Actions {
     }
 }
 
+/// The side of the screen for the bar of a tap. A corner uses its left or right
+/// side.
+fn bar_edge(spot: Spot) -> Edge {
+    match spot {
+        Spot::Edge(edge) => edge,
+        Spot::Corner(Corner::TopLeft | Corner::BottomLeft) => Edge::Left,
+        Spot::Corner(Corner::TopRight | Corner::BottomRight) => Edge::Right,
+    }
+}
+
 /// Whether to change the laptop screen and the external monitors. If the laptop
 /// screen is off, the external monitors take its place.
 fn screens(choice: Screen, laptop_on: bool) -> (bool, bool) {
@@ -237,6 +270,13 @@ mod tests {
         assert_eq!(steps.take(5.0), 0);
         assert_eq!(steps.take(5.0), 1);
         assert_eq!(steps.take(-18.0), -2);
+    }
+
+    #[test]
+    fn the_bar_of_a_corner_is_on_its_side() {
+        assert_eq!(bar_edge(Spot::Edge(Edge::Bottom)), Edge::Bottom);
+        assert_eq!(bar_edge(Spot::Corner(Corner::TopLeft)), Edge::Left);
+        assert_eq!(bar_edge(Spot::Corner(Corner::BottomRight)), Edge::Right);
     }
 
     #[test]

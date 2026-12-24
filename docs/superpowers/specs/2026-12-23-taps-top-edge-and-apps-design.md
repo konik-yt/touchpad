@@ -37,6 +37,9 @@ One person recorded this on a Lenovo 83F5 with a 117 by 72 mm touchpad. `touchpa
 | Clicks from taps in the 8 mm strip that the mouse hook blocked | 31 of 31 |
 | Longest time from lifting the finger to the click | 77 ms |
 | Longest touch that still clicked | under 250 ms |
+| Clicks from taps that arrived up to 0.6 ms before the report of the lift | 2 of about 160 |
+| Clicks from pressing the pad that arrived before the report of the press | 0 |
+| Time from the last lift to the button release of a blocked click | 130 to 230 ms |
 | Corner taps within 10 mm of both edges | 89 of 89 |
 | Taps in the last left edge step within 8 mm, and within 12 mm | 1 and 13 of 15 |
 | Touches in the pointer, scroll and palm steps that would count as an edge tap | 1 of 100 |
@@ -65,9 +68,10 @@ The top edge takes the same settings as the bottom edge. Right is forward. It is
 
 - The app blocks a click only if it comes from a tap that ran an action.
 - A click that arrives within 30 ms after a finger lands belongs to the tap before. Otherwise it belongs to the current or the last touch.
+- A click can arrive just before the report of the lift. If the finger could still make a tap with an action, the click is blocked, and the action runs when the finger lifts.
 - The button release that belongs to a blocked press is blocked too.
 - Pressing the pad down always clicks.
-- The mouse hook is active only from the landing of a finger that could tap an action until 150 ms after it lifts. If touch data stops, the hook is removed as it is for slides.
+- The mouse hook is active only from the landing of a finger that could tap an action until 150 ms after it lifts, or until the release of a blocked press arrives. If touch data stops, the hook is removed as it is for slides.
 
 ### Wide strips that overlap
 
@@ -140,7 +144,7 @@ Each step is its own pull request.
 
 ## Checks
 
-- The recording is replayed through the recognizer. Every tap that meets the rules runs its action once, and the pointer, scroll and palm steps run at most the one tap in the table.
+- The recording is replayed through the recognizer on the laptop that made it. It is not in the repository, which is public. Every tap that meets the rules runs its action once, and the pointer, scroll and palm steps run at most the one tap in the table.
 - A live test sends clicks and shows that only the right ones are blocked, including a tap at the edge followed at once by a tap in the middle.
 - A 0.1.0 settings file loads, and gives the same result for every edge as before.
 - One touch update takes under 1 ms on a release build, including the program lookup.

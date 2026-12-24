@@ -16,15 +16,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{Error, Result, w};
 
 use crate::actions::Actions;
-use crate::config::{Action, Config, ConfigFile, EdgeSettings};
-use crate::cursor::Freeze;
+use crate::config::{Action, Config, ConfigFile, EdgeSettings, TapAction};
+use crate::cursor::{self, ClickBlock, Freeze};
 use crate::foreground;
-use crate::gesture::{Edge, Event, Recognizer, Strips};
+use crate::gesture::{Edge, Event, Recognizer, Spot, Strips};
 use crate::startup;
-use crate::touchpad::{self, Input, Touchpad};
+use crate::tap::Taps;
+use crate::touchpad::{self, Input, Touches, Touchpad};
 use crate::tray::{Request, Tray};
 
-/// The cursor unfreezes if no touch report arrives for this long.
+/// The cursor unfreezes, and the click hook goes, if no touch report arrives
+/// for this long.
 const SILENCE: Duration = Duration::from_millis(500);
 /// Sent by the tray when the user chooses Quit.
 const WM_QUIT_APP: u32 = WM_APP;
@@ -32,6 +34,9 @@ const WM_QUIT_APP: u32 = WM_APP;
 const WM_RELOAD: u32 = WM_APP + 1;
 const WATCHDOG: usize = 1;
 const WATCHDOG_MS: u32 = 100;
+/// Takes the click hook away once the taps no longer need it.
+const CLICK_WATCH: usize = 2;
+const CLICK_WATCH_MS: u32 = 50;
 
 struct Pad {
     touchpad: Touchpad,
@@ -70,6 +75,7 @@ struct App {
     /// Whether the touch in progress began in a program where gestures are off.
     disabled_here: bool,
     freeze: Option<Freeze>,
+    click_block: Option<ClickBlock>,
     last_report: Instant,
     slowest_update: Duration,
 }
@@ -138,6 +144,7 @@ pub fn run() -> Result<()> {
         tray,
         disabled_here: false,
         freeze: None,
+        click_block: None,
         last_report: Instant::now(),
         slowest_update: Duration::ZERO,
     };
@@ -146,7 +153,8 @@ pub fn run() -> Result<()> {
     }
     app.reload_settings();
     println!(
-        "Slide one finger along the left, right, top or bottom edge. Quit from the tray icon."
+        "Slide one finger along an edge, or tap an edge or a corner that has an action. \
+         Quit from the tray icon."
     );
 
     let mut message = MSG::default();
@@ -154,6 +162,7 @@ pub fn run() -> Result<()> {
         match message.message {
             WM_INPUT => app.on_input(HRAWINPUT(message.lParam.0 as _)),
             WM_TIMER if message.wParam.0 == WATCHDOG => app.on_watchdog(),
+            WM_TIMER if message.wParam.0 == CLICK_WATCH => app.on_click_watch(),
             WM_RELOAD => app.reload_settings(),
             WM_QUIT_APP => break,
             _ => {}
@@ -174,19 +183,67 @@ impl App {
         };
         self.last_report = received;
         for report in input.reports() {
-            let Some(contacts) = self.pads[index].touchpad.read(report) else {
+            let Some(touches) = self.pads[index].touchpad.read(report) else {
                 continue;
             };
-            if !contacts.is_empty() && self.pads[index].recognizer.is_idle() {
+            if !touches.fingers.is_empty() && self.pads[index].recognizer.is_idle() {
                 self.on_touch(index);
             }
-            let blocked = self.disabled_here || self.tray.is_paused() || button_held();
+            let stopped = self.disabled_here || self.tray.is_paused();
+            let held = button_held();
             let recognizer = &mut self.pads[index].recognizer;
-            if let Some(event) = recognizer.update(&contacts, blocked) {
+            if let Some(event) = recognizer.update(&touches.fingers, stopped || held) {
                 self.on_event(event, index, received);
             }
+            if let Some(spot) = self.tap(index, &touches, stopped, held, received) {
+                self.actions.tap(spot, &self.here);
+            }
         }
+        self.watch_clicks(received);
         self.slowest_update = self.slowest_update.max(received.elapsed());
+    }
+
+    /// Returns the spot of a tap that just ended.
+    fn tap(
+        &self,
+        pad: usize,
+        touches: &Touches,
+        stopped: bool,
+        held: bool,
+        received: Instant,
+    ) -> Option<Spot> {
+        let touchpad = &self.pads[pad].touchpad;
+        let size = (touchpad.width(), touchpad.height());
+        let here = &self.here;
+        cursor::with_taps(|taps| {
+            // A click of the touch before can still hold its button down.
+            let blocked = stopped || (held && !taps.may_hold_click(received));
+            let action_at = |spot| *here.tap(spot) != TapAction::Off;
+            taps.update(touches, received, blocked, size, action_at)
+        })
+    }
+
+    /// Installs the click hook while the taps need it, and takes it away after.
+    fn watch_clicks(&mut self, now: Instant) {
+        let needed = cursor::with_taps(|taps| taps.needs_hook(now));
+        if needed && self.click_block.is_none() {
+            self.click_block = ClickBlock::start()
+                .inspect_err(|e| eprintln!("Could not block the clicks of taps: {e}"))
+                .ok();
+            if self.click_block.is_some() {
+                unsafe { SetTimer(Some(self.window), CLICK_WATCH, CLICK_WATCH_MS, None) };
+            }
+        } else if !needed && self.click_block.take().is_some() {
+            let _ = unsafe { KillTimer(Some(self.window), CLICK_WATCH) };
+        }
+    }
+
+    /// Takes the hook away when it is no longer needed, or when reports stop.
+    fn on_click_watch(&mut self) {
+        if self.last_report.elapsed() > SILENCE {
+            cursor::with_taps(Taps::reset);
+        }
+        self.watch_clicks(Instant::now());
     }
 
     /// Runs once when a finger first lands. The program in front decides the
