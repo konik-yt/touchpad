@@ -21,7 +21,7 @@ player latency --mode raw|normal --wav PULSE --count N --json OUT [--software]
 
 - It plays only to the render endpoint whose form factor is Speakers and whose adapter name is `Realtek(R) Audio`. It exits with an error unless exactly one matches. It never uses the default device, and never changes the volume, the mute or the default device.
 - It exits with code 3 if that endpoint is muted. It exits with an error if a WAV has a peak above 1.0 or the wrong format.
-- `raw` sets `AUDCLNT_STREAMOPTIONS_RAW` with `IAudioClient2::SetClientProperties`. `normal` does not. Both use shared mode with the smallest period that `IAudioClient3` offers, and fall back to `IAudioClient::Initialize`. A raw request that Windows refuses is an error, never a silent change to normal.
+- `raw` sets `AUDCLNT_STREAMOPTIONS_RAW` with `IAudioClient2::SetClientProperties`. `normal` does not. Both use shared mode with the smallest period that `IAudioClient3` offers. A raw request that Windows refuses is an error, never a silent change to normal.
 - `probe` plays nothing. For raw and normal it reports what was asked and what was granted: the period, the buffer, the mix format, the stream latency, the periods on offer, and the effects that `IAudioEffectsManager` lists. It also tries exclusive mode and reports the error or the buffer.
 - `play` plays the file on every channel, and with `--mic` records the `Microphone Array (Realtek(R) Audio)` in raw mode from 300 ms before to 300 ms after.
 - `latency` keeps a stream open and silent, then plays the pulse when a finger slides 2 mm. It reads touch reports as the app does, through Raw Input. `--software` triggers from a timer instead, to test the path without a finger.
@@ -29,7 +29,7 @@ player latency --mode raw|normal --wav PULSE --count N --json OUT [--software]
 `play` log, one JSON object. Times are Unix seconds as floats, taken from `QueryPerformanceCounter` values that are mapped to Unix time once per run.
 
 ```
-device_id, device_name, mode, raw (bool), path ("client3" or "client"), period_frames, buffer_frames,
+device_id, device_name, mode, raw (bool), path ("client3"), period_frames, buffer_frames,
 sample_rate, channels, stream_latency_ms, volume_scalar, volume_db,
 first_sample_unix, glitches (count of underruns), mic_first_sample_unix (or null)
 ```
@@ -40,6 +40,7 @@ first_sample_unix, glitches (count of underruns), mic_first_sample_unix (or null
 
 ```
 python lab.py phone  --url http://PHONE     measure the phone's real sampling rate
+python lab.py compare                       the same quiet tones in raw and normal mode, five times each
 python lab.py sweep  --url http://PHONE     silence, then an 80 to 400 Hz sweep, twice, then the plot
 python lab.py ladder --freq F [--url http://PHONE]
 python lab.py blind  --freq F --level DB [--control]
