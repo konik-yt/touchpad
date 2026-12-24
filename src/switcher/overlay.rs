@@ -361,10 +361,10 @@ impl Overlay {
             }
             Command::Add(cards) => {
                 if let Some(deck) = self.open_deck() {
-                    deck.scene.drag(cards);
+                    let changed = deck.scene.drag(cards);
                     // Without animations the deck has already jumped and does not
                     // move, so this frame has to be asked for.
-                    if !deck.scene.is_moving() {
+                    if changed && !deck.scene.is_moving() {
                         deck.last.get_or_insert_with(Instant::now);
                     }
                 }
