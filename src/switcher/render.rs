@@ -326,11 +326,15 @@ impl Renderer {
         self.windows.resize_with(count, Textures::default);
     }
 
-    /// Shows a blurred desktop from the next frame on, or the real one again.
-    pub fn set_backdrop(&mut self, backdrop: Option<Blurred>) {
-        self.backdrop = backdrop;
+    /// Shows a blurred desktop from the next frame on, or the real one again. One
+    /// for a screen of another size is refused, because drawing it would read
+    /// beyond its points. Returns whether there is a blurred desktop now.
+    pub fn set_backdrop(&mut self, backdrop: Option<Blurred>) -> bool {
+        let size = self.screen.size();
+        self.backdrop = backdrop.filter(|blurred| blurred.fits(size));
         // Every row changes.
         self.last = None;
+        self.backdrop.is_some()
     }
 
     pub fn set_picture(&mut self, index: usize, picture: Texture) {

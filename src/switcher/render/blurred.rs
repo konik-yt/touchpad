@@ -72,6 +72,13 @@ impl Blurred {
         Some(Self { stride, points })
     }
 
+    /// Whether it has exactly the points that a screen of this size needs.
+    pub fn fits(&self, size: (u32, u32)) -> bool {
+        let (width, height) = Self::copy_size(size);
+        let (stride, rows) = (width as usize / 2 + 1, height as usize / 2 + 1);
+        self.stride == stride && self.points.len() == stride * rows
+    }
+
     /// The points above and below a row of pixels, and how far it is between them.
     #[inline(always)]
     pub fn around(&self, y: usize) -> (&[Color], &[Color], f32) {

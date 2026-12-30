@@ -634,8 +634,9 @@ impl Overlay {
         let behind = behind.backdrop.recv_timeout(patience).ok().flatten();
         let mut shown = None;
         if let Some(behind) = behind.filter(|behind| behind.shown.is_still_allowed()) {
-            renderer.set_backdrop(Some(behind.picture));
-            shown = Some(behind.shown);
+            shown = renderer
+                .set_backdrop(Some(behind.picture))
+                .then_some(behind.shown);
         }
 
         let area = monitor.area;

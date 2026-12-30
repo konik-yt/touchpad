@@ -313,6 +313,32 @@ fn the_blurred_desktop_comes_in_without_a_jump() {
 }
 
 #[test]
+fn a_blurred_desktop_of_another_size_is_refused() {
+    let mut renderer = Renderer::new(None, SIZE).unwrap();
+    let dark = draw(&mut renderer, &desktop(1.0));
+    let (width, height) = SIZE;
+    let sizes = [
+        (width / 2, height),
+        (width, height / 2),
+        (width * 2, height),
+        (width, height * 2),
+        // As many points in all, in rows of another length.
+        (height, width),
+    ];
+    for size in sizes {
+        let small = Blurred::copy_size(size);
+        let blurred = Blurred::new(small, &flat(small.0, small.1, RED).pixels);
+        assert!(blurred.is_some());
+        assert!(!renderer.set_backdrop(blurred), "{size:?}");
+        let result = draw(&mut renderer, &desktop(1.0));
+        assert!(result.pixels == dark.pixels, "{size:?}");
+    }
+    let small = Blurred::copy_size(SIZE);
+    let blurred = Blurred::new(small, &flat(small.0, small.1, RED).pixels);
+    assert!(renderer.set_backdrop(blurred));
+}
+
+#[test]
 fn the_blurred_desktop_is_drawn_only_beside_the_cards() {
     let mut renderer = red();
     let small = Blurred::copy_size(SIZE);
