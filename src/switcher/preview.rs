@@ -102,6 +102,7 @@ impl Drop for Preview {
 /// The thumbnail of the card that is followed now.
 struct Followed {
     index: usize,
+    window: isize,
     thumbnail: Thumbnail,
     /// Tells whether the next picture differs from the last one.
     last: Option<u64>,
@@ -111,6 +112,8 @@ fn follow(desk: &Mutex<Desk>, overlay: isize) {
     let mut followed: Option<Followed> = None;
     loop {
         thread::sleep(PAUSE);
+        // No thumbnail of a window that blocks capture is made or kept.
+        followed = followed.filter(|followed| open::can_capture(followed.window));
         if let Some(followed) = &followed {
             followed.thumbnail.answer();
         }
@@ -133,6 +136,10 @@ fn follow(desk: &Mutex<Desk>, overlay: isize) {
             followed = None;
             continue;
         };
+        if !open::can_capture(window.handle) {
+            followed = None;
+            continue;
+        }
         let same = |f: &Followed| f.index == index && f.thumbnail.fits();
         let mut now = match followed.take().filter(same) {
             Some(now) => now,
@@ -142,16 +149,20 @@ fn follow(desk: &Mutex<Desk>, overlay: isize) {
                 };
                 Followed {
                     index,
+                    window: window.handle,
                     thumbnail,
                     last: None,
                 }
             }
         };
         let taken = Some(Instant::now());
-        if open::can_capture(window.handle)
-            && let Some(picture) = now.thumbnail.picture()
+        let picture = now.thumbnail.picture();
+        // It may have started to block capture meanwhile.
+        if !open::can_capture(window.handle) {
+            continue;
+        }
+        if let Some(picture) = picture
             && open::has_content(picture.pixels(), false)
-            && open::can_capture(window.handle)
         {
             let mark = mark(&picture);
             // A window that stands still costs no new frame of the deck.
