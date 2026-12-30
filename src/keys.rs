@@ -2,6 +2,28 @@
 
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
+use crate::tap::Button;
+
+pub const REPLAY: usize = 0x5450_434c;
+
+/// Restore a blocked click when a double-tap-only corner received a single tap.
+pub fn click(button: Button) {
+    let (down, up) = match button {
+        Button::Left => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
+        Button::Right => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+    };
+    send(&[down, up].map(|flags| INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dwFlags: flags,
+                dwExtraInfo: REPLAY,
+                ..Default::default()
+            },
+        },
+    }));
+}
+
 /// One wheel notch in Windows' units.
 pub const NOTCH: i32 = 120;
 

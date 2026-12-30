@@ -181,10 +181,10 @@ impl Actions {
 
     /// Runs the action of a tap at a spot. `config` holds the settings for the
     /// program in front.
-    pub fn tap(&mut self, spot: Spot, config: &Config) {
+    pub fn tap(&mut self, spot: Spot, gesture: crate::config::Gesture, config: &Config) {
         let edge = bar_edge(spot);
         let show = |source| self.bar.begin(edge, config.level_bar.then_some(source));
-        match config.tap(spot) {
+        match config.action(spot, gesture) {
             TapAction::Mute => {
                 show(Source::Volume);
                 self.volume.toggle_mute();
@@ -193,7 +193,17 @@ impl Actions {
             }
             TapAction::Next | TapAction::Previous => {
                 show(Source::NoTrack);
-                self.media.skip(*config.tap(spot) == TapAction::Next);
+                self.media
+                    .skip(*config.action(spot, gesture) == TapAction::Next);
+                self.bar.end();
+            }
+            TapAction::SeekForward(seconds) | TapAction::SeekBackward(seconds) => {
+                show(Source::Video);
+                if matches!(config.action(spot, gesture), TapAction::SeekForward(_)) {
+                    self.media.seek_forward(*seconds);
+                } else {
+                    self.media.seek_backward(*seconds);
+                }
                 self.bar.end();
             }
             TapAction::PlayPause => keys::press(&[VK_MEDIA_PLAY_PAUSE]),

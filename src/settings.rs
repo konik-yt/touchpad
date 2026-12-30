@@ -240,7 +240,7 @@ extern "system" fn on_message(
         WM_MOUSELEAVE => redraw(with_state(|s| s.view.hover.take().is_some())),
         WM_LBUTTONDOWN => {
             let hit = with_state(|s| s.on_press(point())).flatten();
-            if hit == Some(Id::Width) {
+            if matches!(hit, Some(Id::Width | Id::CornerWidth | Id::HoldTime)) {
                 unsafe { SetCapture(window) };
             }
             redraw(Some(true));
@@ -428,7 +428,7 @@ impl State {
     fn on_move(&mut self, point: (f32, f32)) -> bool {
         let (x, y) = self.place(point);
         if self.view.is_dragging() {
-            self.view.hover = Some(Id::Width);
+            self.view.hover = Some(self.view.focus);
             return self.view.drag_to(x);
         }
         let hover = self.view.hit(x, y);
@@ -443,7 +443,7 @@ impl State {
         self.view.capturing = None;
         let id = self.view.hit(x, y)?;
         self.view.focus = id;
-        if id == Id::Width {
+        if matches!(id, Id::Width | Id::CornerWidth | Id::HoldTime) {
             self.view.begin_drag(x);
         } else {
             self.activate(id);
@@ -482,14 +482,10 @@ impl State {
             // The first press only shows where the focus is.
             VK_TAB => {}
             VK_UP | VK_RIGHT | VK_DOWN | VK_LEFT
-                if focus == Id::Width && self.view.place(Id::Width).is_some() =>
+                if matches!(focus, Id::Width | Id::CornerWidth | Id::HoldTime)
+                    && self.view.place(focus).is_some() =>
             {
-                let next = self.view.next_width(matches!(key, VK_UP | VK_RIGHT));
-                if next != self.view.edge().width_mm {
-                    self.view.set(EdgeChange {
-                        width_mm: Some(next),
-                        ..Default::default()
-                    });
+                if self.view.step_slider(matches!(key, VK_UP | VK_RIGHT)) {
                     self.save();
                 }
             }
@@ -578,6 +574,12 @@ impl State {
                 reversed: Some(reversed),
                 ..Default::default()
             }),
+            Id::DoubleTapCorners => view.change_corner(None),
+            Id::CornerWidth | Id::HoldTime => return,
+            Id::Gesture(gesture) => {
+                view.gesture = gesture;
+                return;
+            }
             Id::Tap(tile) => view.choose_tap(tile),
             Id::Action(action) => {
                 let now = view.edge();

@@ -44,6 +44,9 @@ const BROWSERS: [&str; 9] = [
 ];
 /// Live streams can report an endless length.
 const LONGEST_SECONDS: f64 = 24.0 * 3600.0;
+/// How long repeated seeks build on the last position asked for before
+/// reading the player's reported position again.
+const SEEK_MEMORY: Duration = Duration::from_secs(1);
 /// Windows counts time in units of 100 nanoseconds.
 const TICKS: f64 = 10_000_000.0;
 
@@ -58,6 +61,8 @@ enum Command {
     },
     /// Goes to the next track if true, or the previous one.
     Skip(bool),
+    /// Moves the playback position by this many seconds. Negative goes back.
+    Seek(i64),
 }
 
 /// Sends slides to a worker thread, so a slow player never delays touch input.
@@ -85,6 +90,14 @@ impl Media {
         let _ = self.commands.send(Command::Move { mm, video_speed });
     }
 
+    pub fn seek_forward(&self, seconds: u32) {
+        let _ = self.commands.send(Command::Seek(i64::from(seconds)));
+    }
+
+    pub fn seek_backward(&self, seconds: u32) {
+        let _ = self.commands.send(Command::Seek(-i64::from(seconds)));
+    }
+
     pub fn skip(&self, forward: bool) {
         let _ = self.commands.send(Command::Skip(forward));
     }
@@ -109,11 +122,26 @@ struct Video {
     last_jump: Option<Instant>,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+struct Track {
+    source: String,
+    start: f64,
+    length: f64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct LastSeek {
+    track: Track,
+    position: f64,
+    at: Instant,
+}
+
 fn run(commands: &Receiver<Command>, show: impl Fn(f64, f64), no_track: impl Fn(bool)) {
     if let Err(e) = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok() {
         eprintln!("Media controls are not available: {e}");
     }
     let mut manager = None;
+    let mut last_seek = None;
     let mut target = Target::Keys(Steps::new(STEP_MM));
     loop {
         let command = match &target {
@@ -121,17 +149,30 @@ fn run(commands: &Receiver<Command>, show: impl Fn(f64, f64), no_track: impl Fn(
             _ => commands.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
         match command {
+            Ok(Command::Seek(seconds)) => {
+                // A jump that still waits would undo the seek.
+                if let Target::Video(video) = &mut target {
+                    video.jump();
+                    last_seek = newest(last_seek, video.jumped());
+                }
+                if let Err(e) = seek(&mut manager, &mut last_seek, seconds, &show) {
+                    let direction = if seconds >= 0 { "forward" } else { "backward" };
+                    eprintln!("The player did not seek {direction}: {e}");
+                }
+            }
             Ok(Command::Begin(full_mm)) => {
                 if let Target::Video(video) = &mut target {
                     video.jump();
+                    last_seek = newest(last_seek, video.jumped());
                 }
-                target = choose(&mut manager, full_mm, &show);
+                // Kept, because a slide that never jumps leaves the player there.
+                target = choose(&mut manager, full_mm, last_seek.as_ref(), &show);
             }
             Ok(Command::Move { mm, video_speed }) => match &mut target {
                 // The slide takes over from here once the video has loaded.
                 Target::Loading { full_mm, checked } => {
                     if checked.elapsed() >= RETRY_INTERVAL {
-                        target = choose(&mut manager, *full_mm, &show);
+                        target = choose(&mut manager, *full_mm, None, &show);
                     }
                 }
                 Target::Video(video) => {
@@ -148,9 +189,12 @@ fn run(commands: &Receiver<Command>, show: impl Fn(f64, f64), no_track: impl Fn(
                 }
             },
             Ok(Command::Skip(forward)) => {
+                last_seek = None;
                 // A jump that still waits belongs to the track before.
                 if let Target::Video(video) = &mut target {
                     video.jump();
+                    // A seek in the next track must not build on it.
+                    video.last_jump = None;
                 }
                 // Checked first, because the key can change the answer. The key
                 // is always pressed, in case the player reports it wrongly.
@@ -175,8 +219,79 @@ fn run(commands: &Receiver<Command>, show: impl Fn(f64, f64), no_track: impl Fn(
     }
 }
 
-/// Picks what the slide controls.
-fn choose(manager: &mut Option<Manager>, full_mm: f64, show: &impl Fn(f64, f64)) -> Target {
+fn seek(
+    manager: &mut Option<Manager>,
+    last_seek: &mut Option<LastSeek>,
+    seconds: i64,
+    show: &impl Fn(f64, f64),
+) -> Result<()> {
+    let session = player(manager)?;
+    let mut timeline = read(&session)?;
+    let track = track(&session, &timeline);
+    let now = Instant::now();
+    timeline.position = seek_position(
+        timeline.position,
+        timeline.length,
+        seconds as f64,
+        last_seek.as_ref(),
+        track.as_ref(),
+        now,
+    );
+    session.TryChangePlaybackPositionAsync(timeline.ticks())?;
+    *last_seek = track.map(|track| LastSeek {
+        track,
+        position: timeline.position,
+        at: now,
+    });
+    show(timeline.position, timeline.length);
+    Ok(())
+}
+
+/// The jump that a seek builds on. A slide's last jump counts if it came after
+/// the last seek, because the player may not report it yet.
+fn newest(seek: Option<LastSeek>, slide: Option<LastSeek>) -> Option<LastSeek> {
+    match slide {
+        Some(slide) if seek.as_ref().is_none_or(|seek| seek.at < slide.at) => Some(slide),
+        _ => seek,
+    }
+}
+
+/// What a player is playing, as far as a remembered position cares.
+fn track(session: &Session, timeline: &Timeline) -> Option<Track> {
+    session.SourceAppUserModelId().ok().map(|id| Track {
+        source: id.to_string_lossy(),
+        start: timeline.start,
+        length: timeline.length,
+    })
+}
+
+fn seek_position(
+    reported: f64,
+    length: f64,
+    delta: f64,
+    last: Option<&LastSeek>,
+    track: Option<&Track>,
+    now: Instant,
+) -> f64 {
+    let base = match (last, track) {
+        (Some(last), Some(track))
+            if last.track == *track && now.saturating_duration_since(last.at) <= SEEK_MEMORY =>
+        {
+            last.position
+        }
+        _ => reported,
+    };
+    (base + delta).clamp(0.0, length)
+}
+
+/// Picks what the slide controls. `last` is where the seek or slide before it
+/// went.
+fn choose(
+    manager: &mut Option<Manager>,
+    full_mm: f64,
+    last: Option<&LastSeek>,
+    show: &impl Fn(f64, f64),
+) -> Target {
     let session = match player(manager) {
         Ok(session) => session,
         Err(_) if foreground::program().is_some_and(|p| is_browser(&p.name())) => {
@@ -188,7 +303,9 @@ fn choose(manager: &mut Option<Manager>, full_mm: f64, show: &impl Fn(f64, f64))
         Err(_) => return Target::Keys(Steps::new(STEP_MM)),
     };
     match read(&session) {
-        Ok(timeline) => {
+        Ok(mut timeline) => {
+            let track = track(&session, &timeline);
+            timeline.catch_up(last, track.as_ref(), Instant::now());
             show(timeline.position, timeline.length);
             Target::Video(Video {
                 session,
@@ -217,6 +334,16 @@ impl Video {
         })
     }
 
+    /// Where the slide sent the player last.
+    fn jumped(&self) -> Option<LastSeek> {
+        let at = self.last_jump?;
+        Some(LastSeek {
+            track: track(&self.session, &self.timeline)?,
+            position: self.timeline.position,
+            at,
+        })
+    }
+
     fn jump(&mut self) {
         if !self.waiting {
             return;
@@ -224,7 +351,7 @@ impl Video {
         self.waiting = false;
         self.last_jump = Some(Instant::now());
         // The answer is not awaited, because a player can take long to give it.
-        let ticks = ((self.timeline.start + self.timeline.position) * TICKS) as i64;
+        let ticks = self.timeline.ticks();
         if let Err(e) = self.session.TryChangePlaybackPositionAsync(ticks) {
             eprintln!("The player did not jump: {e}");
         }
@@ -290,6 +417,10 @@ struct Timeline {
 }
 
 impl Timeline {
+    fn ticks(&self) -> i64 {
+        ((self.start + self.position) * TICKS) as i64
+    }
+
     /// Returns `None` if there is no length to scale a slide to.
     fn new(start: f64, end: f64, position: f64) -> Option<Self> {
         let length = end - start;
@@ -298,6 +429,12 @@ impl Timeline {
             length,
             position: (position - start).clamp(0.0, length),
         })
+    }
+
+    /// Moves to where a recent seek or slide went, which the player may not
+    /// report yet.
+    fn catch_up(&mut self, last: Option<&LastSeek>, track: Option<&Track>, now: Instant) {
+        self.position = seek_position(self.position, self.length, 0.0, last, track, now);
     }
 
     /// Moves by a share of the length. Returns whether the position changed.
@@ -401,6 +538,150 @@ mod tests {
             let offered = has_track(&mut manager, forward);
             println!("forward {forward}: {offered}, {:?}", begin.elapsed());
         }
+    }
+
+    #[test]
+    fn quick_repeated_seeks_add_up_and_clamp() {
+        let track = Track {
+            source: "player.exe".into(),
+            start: 0.0,
+            length: 100.0,
+        };
+        let other_source = Track {
+            source: "browser.exe".into(),
+            ..track.clone()
+        };
+        let other_length = Track {
+            length: 200.0,
+            ..track.clone()
+        };
+        let start = Instant::now();
+
+        let first = seek_position(30.0, track.length, 10.0, None, Some(&track), start);
+        assert_eq!(first, 40.0);
+        let last = LastSeek {
+            track: track.clone(),
+            position: first,
+            at: start,
+        };
+
+        // A slow player still reports 30 s, so the second quick seek builds on 40 s.
+        let soon = start + Duration::from_millis(300);
+        assert_eq!(
+            seek_position(30.0, track.length, 10.0, Some(&last), Some(&track), soon),
+            50.0
+        );
+        assert_eq!(
+            seek_position(30.0, track.length, -5.0, Some(&last), Some(&track), soon),
+            35.0
+        );
+
+        // After the memory window, the reported position is used again.
+        let later = start + SEEK_MEMORY + Duration::from_millis(1);
+        assert_eq!(
+            seek_position(52.0, track.length, 10.0, Some(&last), Some(&track), later),
+            62.0
+        );
+
+        // A changed session or track ignores the old target.
+        for changed in [&other_source, &other_length] {
+            assert_eq!(
+                seek_position(5.0, changed.length, 10.0, Some(&last), Some(changed), soon),
+                15.0
+            );
+        }
+        assert_eq!(
+            seek_position(5.0, track.length, 10.0, Some(&last), None, soon),
+            15.0
+        );
+
+        // Both ends clamp.
+        assert_eq!(
+            seek_position(30.0, track.length, 80.0, Some(&last), Some(&track), soon),
+            100.0
+        );
+        let at_start = LastSeek {
+            track: track.clone(),
+            position: 4.0,
+            at: start,
+        };
+        assert_eq!(
+            seek_position(
+                30.0,
+                track.length,
+                -10.0,
+                Some(&at_start),
+                Some(&track),
+                soon
+            ),
+            0.0
+        );
+    }
+
+    #[test]
+    fn a_seek_starts_where_the_slide_ended() {
+        let track = Track {
+            source: "player.exe".into(),
+            start: 0.0,
+            length: 100.0,
+        };
+        let start = Instant::now();
+        let jump = |position, ms| {
+            Some(LastSeek {
+                track: track.clone(),
+                position,
+                at: start + Duration::from_millis(ms),
+            })
+        };
+        let (seek, slide) = (jump(40.0, 0), jump(70.0, 500));
+        let now = start + Duration::from_millis(600);
+
+        // The player still reports 30 s, although the slide ended at 70 s.
+        for before in [None, seek] {
+            let last = newest(before, slide.clone());
+            let to = seek_position(30.0, 100.0, 10.0, last.as_ref(), Some(&track), now);
+            assert_eq!(to, 80.0);
+        }
+        // A seek after the slide counts, not the slide before it.
+        assert_eq!(newest(jump(80.0, 600), slide.clone()), jump(80.0, 600));
+        assert_eq!(newest(jump(40.0, 0), None), jump(40.0, 0));
+    }
+
+    #[test]
+    fn a_slide_starts_where_the_last_seek_or_slide_went() {
+        let track = Track {
+            source: "player.exe".into(),
+            start: 0.0,
+            length: 100.0,
+        };
+        let other = Track {
+            source: "browser.exe".into(),
+            ..track.clone()
+        };
+        let start = Instant::now();
+        let jump = |position, ms| {
+            Some(LastSeek {
+                track: track.clone(),
+                position,
+                at: start + Duration::from_millis(ms),
+            })
+        };
+        // The player still reports 30 s.
+        let begins = |last: Option<LastSeek>, track: &Track, ms| {
+            let mut timeline = Timeline::new(0.0, 100.0, 30.0).unwrap();
+            let now = start + Duration::from_millis(ms);
+            timeline.catch_up(last.as_ref(), Some(track), now);
+            timeline.position
+        };
+        // After a seek, after a slide, and after a slide that followed a seek.
+        assert_eq!(begins(newest(jump(40.0, 0), None), &track, 300), 40.0);
+        assert_eq!(begins(newest(None, jump(70.0, 0)), &track, 300), 70.0);
+        let both = newest(jump(40.0, 0), jump(70.0, 200));
+        assert_eq!(begins(both, &track, 300), 70.0);
+        // Long after it, or on another track, the reported position counts.
+        assert_eq!(begins(jump(40.0, 0), &track, 1001), 30.0);
+        assert_eq!(begins(jump(40.0, 0), &other, 300), 30.0);
+        assert_eq!(begins(None, &track, 300), 30.0);
     }
 
     #[test]

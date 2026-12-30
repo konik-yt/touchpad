@@ -36,7 +36,8 @@ Put one finger on an edge and slide along it. The cursor stays still until you l
 Click the taskbar icon and choose Settings to change:
 
 - what each edge does, how wide its strip is, and its direction
-- what a tap on each edge and corner does
+- what a tap on each edge and each corner's tap, double tap, and hold do
+- each corner's width, hold time, and whether its double tap is enabled
 - whether brightness controls the laptop screen, an external monitor or both
 - what the edges and corners do in one program, and the programs where gestures are off, such as games
 - the level bar on the screen, starting with Windows, and checking for updates
@@ -67,13 +68,16 @@ Choose Windows for an edge in settings to switch between open windows.
 
 ### Taps
 
-Choose an edge in settings and open Tap, or click a corner. A tap can mute, play or pause, go to the next or previous track, or press a keyboard shortcut.
+Choose an edge in settings and open Tap, or click a corner and choose Tap, Double tap, or Hold. Each corner gesture can mute, play or pause, seek forward or backward in a video, go to the next or previous track, or press a keyboard shortcut. Corner seek actions use the chosen number of seconds (1–60, default 10) and stop at the start or end of the video.
 
-- A tap is one finger that lifts within a quarter of a second and moves less than 2 mm, without pressing the pad down.
-- A tap within 12 mm of an edge belongs to that edge. A tap within 12 mm of two edges belongs to that corner. The width of the strip for slides does not matter.
-- A tap with an action does not click. A tap without one clicks as before, and pressing the pad down always clicks.
-- A tap within half a second after a key press, or while you press a key, does not run its action. It clicks as before, because it may be a palm or thumb that brushes the pad while you type.
-- Taps are left alone while the app is paused, in a program where gestures are off, and while you hold a mouse button down.
+- A tap is one finger that lifts within a quarter of a second and moves less than 2 mm, without pressing the pad down. A corner touch starting within 2 mm of the rim allows less than 4 mm of movement.
+- A tap within 12 mm of the top or bottom and within the configured corner width (6–30 mm, default 12) belongs to that corner. Outside a corner, a tap within 12 mm of the top or bottom belongs to that edge. Other taps within 12 mm of a side belong to that side. The width of the strip for slides does not affect tap zones.
+- A corner double tap waits up to 350 ms after the first lift. If no matching second tap arrives, the single tap action runs. Any intervening touch breaks the pair. A matching pair runs the double tap action once.
+- A corner hold fires once after its configured duration (0.5–5 seconds, default 3). Lifting after it fires does not also tap. A corner configured with only a hold still allows ordinary short clicks.
+- Sliding after landing cancels tap and hold recognition for that touch.
+- A single tap on a double-tap-only corner restores the original click after the wait. A tap with an action does not click. A tap without one clicks as before, and pressing the pad down always clicks.
+- A new tap within half a second after a key press, or while you press a key, does not run its action. It clicks as before, because it may be a palm or thumb that brushes the pad while you type.
+- Taps are left alone while the app is paused, in a program where gestures are off, and while you hold a mouse button down. A tap that already waits for a second one still runs.
 
 ### Settings for one program
 
@@ -89,8 +93,8 @@ In the file, each program is an entry under `[[apps]]`. An old `disabled_apps` l
 ## Known limits
 
 - Gestures may not work while a program that runs as administrator is in front.
-- A tap within 12 mm of an edge or corner that has a tap action no longer clicks. A click from a separate mouse at the same moment as such a tap can be lost too.
-- Right after another touch, a tap runs its action even while you hold a mouse button down.
+- A tap in an assigned edge or corner zone runs the action in place of a click. A click from a separate mouse at the same moment as such a tap can be lost too.
+- A double tap can feel delayed by up to 350 ms while the app waits for its second tap.
 - A palm or thumb that brushes an edge more than half a second after the last key could still count as a tap. Taps have not been tested with real typing.
 - Holding a key down, such as Ctrl, counts as typing while the key repeats, so a tap does not run its action then.
 - Under 1 mm from an edge, Windows ignores most taps itself. A tap action still works there.

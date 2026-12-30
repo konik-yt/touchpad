@@ -7,6 +7,14 @@ brightness_screen = "laptop"
 # Shows a bar on the screen while the volume, brightness or video position changes.
 level_bar = true
 
+# Top left, top right, bottom left, bottom right.
+# Horizontal widths in millimetres (6 to 30). Corner depth is 12 mm.
+corner_widths = [12, 12, 12, 12]
+# Hold duration in tenths of a second, in the same order.
+hold_tenths = [30, 30, 30, 30]
+# Enable each corner's double tap without clearing its assignment.
+double_enabled = [true, true, true, true]
+
 # Starts the app when you sign in to Windows.
 start_with_windows = true
 
@@ -74,8 +82,14 @@ reversed = false
 # usual.
 #
 # left, right, top and bottom are the edges, within 12 mm of one of them. The
-# others are the corners, within 12 mm of two edges.
+# corners use the widths above. Add _double or _hold to a corner name for
+# a double tap or a stationary hold. Set hold_tenths in corner order
+# to choose each duration in tenths of a second (5 to 50). For example:
+# top_left = "play-pause"
+# top_left_double = "seek-backward-10"
+# top_left_hold = "previous"
 #
+# "seek-forward-10" and "seek-backward-10" move playback by 1 to 60 seconds.
 # "mute", "play-pause", "next", "previous", "off" or a shortcut such as "Ctrl+W"
 [taps]
 left = "off"

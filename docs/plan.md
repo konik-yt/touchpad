@@ -4,7 +4,7 @@ Status: approved. Stages 1 to 4 are done. Stage 5 is ready, and the release is n
 
 ## What it does
 
-A Windows tray app, written in Rust. Sliding one finger along any of the four edges of the touchpad controls something. A single tap on an edge or a corner can run an action.
+A Windows tray app, written in Rust. Sliding one finger along any of the four edges of the touchpad controls something. Edge taps can run an action; corners have separate tap, double-tap, and hold actions, including timed media seek.
 
 | Edge | Default action | Direction |
 | --- | --- | --- |
@@ -19,7 +19,7 @@ Every tap starts off, so an update changes nothing until the user chooses an act
 
 1. A slide can start only when a single finger first lands inside an edge strip. Strips are 8 mm wide by default and from 3 to 30 mm.
 2. The slide starts after the finger moves 2 mm along the edge. If it moves 2 mm away from the edge direction first, the touch stays a normal touch until the finger lifts.
-3. In any corner, the direction of the first 2 mm picks the edge.
+3. Edge strips are independent. In a corner, the direction of the first 2 mm picks the edge when both strips are enabled; the preview shows their overlap with alternating two-tone marks.
 4. A second finger, or a mouse button that is already held down, cancels the gesture.
 5. The cursor freezes from the start of the slide until the finger lifts. A separate mouse freezes too. The cursor may move slightly during the first 2 mm.
 6. The freeze ends by itself if touch data stops arriving, so a fault cannot leave the cursor stuck. If no data arrives for 3 seconds, or if the app is paused, the slide cancels too.
@@ -33,22 +33,23 @@ Every tap starts off, so an update changes nothing until the user chooses an act
 
 ## Tap rules
 
-1. A tap is one finger that lifts within 250 ms and moves less than 2 mm. The pad is not pressed down.
-2. A tap within 12 mm of two edges belongs to that corner. A tap within 12 mm of one edge belongs to that edge. The zone does not depend on the width of the slide strip, and works when the slide is off.
+1. A tap is one finger that lifts within 250 ms and moves less than 2 mm. The pad is not pressed down. A corner touch starting within 2 mm of the rim allows less than 4 mm of movement. A slide cancels tap and hold recognition for that touch, and a click already blocked for it still happens.
+2. A corner tap zone extends 12 mm inward from the top or bottom edge and uses that corner's configured horizontal width (6–30 mm, default 12 mm). Outside a corner, the top or bottom edge takes precedence over the sides within the 12 mm tap zones. The zone does not depend on the width of the slide strip, and works when the slide is off.
 3. A corner decides even if it is off. Its taps then click, and do not go to an edge.
-4. The actions are mute, play or pause, next track, previous track, a keyboard shortcut and off. The action runs when the finger lifts. It does not wait for the click.
-5. A tap with an action never clicks. A tap without one clicks as it does without the app. Pressing the pad down always clicks.
+4. Edge taps can mute, play or pause, change tracks, press a keyboard shortcut, or do nothing. Corner taps, double taps, and holds have independent assignments and can also seek forward or backward by 1–60 seconds (default 10), in addition to those actions.
+5. A single tap on a double-tap-only corner restores the original click after the wait. A tap with an action never clicks. A tap without one clicks as it does without the app. Pressing the pad down always clicks.
 6. A second finger, a palm, pause, a program where gestures are off and a held mouse button leave the tap alone. Windows can still hold the button of the click before when the next finger lands, so a held button does not count for a finger that lands within 250 ms of the last lift.
 7. A finger that lands within 500 ms after a key went down or up is left alone, and so is one that is on the pad at that moment. It runs no action and still clicks. If its click was already blocked when the key came, the action still runs. Slides do not change.
-8. Mute shows the level bar for one second.
+8. Mute and seek actions show the level bar for one second when enabled.
+9. A corner with double tap enabled waits up to 350 ms after its first tap. If no matching second tap arrives, its single-tap action runs; a matching pair runs the double-tap action once. An intervening touch breaks the pair. A corner hold fires once after its configured 0.5–5 second duration (default 3 seconds); lifting after it fires does not also tap. A corner with only a hold assignment still allows ordinary short clicks. A touch, a slide or a key that ends the wait runs the waiting tap before anything else, and its click is not replayed during a slide. The waiting tap also runs or clicks, with the settings it was made under, after a pause, in a program where gestures are off and when touch data stops.
 
-A click can arrive just before the report of the lift, or only after the next finger lands. The app blocks a click that arrives while the finger can still tap an action, or within 150 ms after the lift. A click within 30 ms after a landing belongs to the tap before. The button release that belongs to a blocked press is blocked too. These numbers come from a recording of one touchpad.
+A click can arrive just before the report of the lift, or only after the next finger lands. The app blocks a click that arrives while the finger can still tap an action, or within 150 ms after the lift. A click within 30 ms after a landing belongs to the tap before. The button release that belongs to a blocked press is blocked too. After two quick taps, both clicks are blocked, although both can arrive after the second lift. These numbers come from a recording of one touchpad.
 
 ## Settings
 
 - Each edge has an action, sensitivity, strip width and direction.
-- Each edge and corner has a tap action.
-- Each program can change these for its own edges and corners. It changes only what it sets, and the rest follows the normal setup, so a later change of the normal setup reaches it.
+- Each edge has a tap action. Each corner has separate tap, double-tap, and hold assignments; corner width, hold duration, and double-tap enablement are shared across programs.
+- Each program can change gesture assignments for its own edges and corners. It changes only what it sets, and the rest follows the normal setup, so a later change of the normal setup reaches it.
 - The actions are volume, brightness, video seek, previous or next track, scroll, zoom, a custom pair of keyboard shortcuts, windows, and off.
 - Brightness can control the laptop screen, the external monitor or both. The default is the laptop screen. If no laptop screen is active, the app uses the external monitor.
 - The level bar can be turned off.
@@ -56,7 +57,9 @@ A click can arrive just before the report of the lift, or only after the next fi
 - Start with Windows is on by default.
 - Checking for updates is on by default. A new version is downloaded in the background and installed when the user restarts or quits the app.
 
-The settings window shows a 3D touchpad covered in dots. The dots under a finger rise and turn green, and a strip lights up where it is touched. Clicking a strip, a corner spot or a label selects it. Slide and Tap switch between the two settings of an edge, and a corner has only taps. Tiles choose the action, a slider chooses the width, and buttons choose the direction. A tap shortcut is recorded by clicking the field with its keys. The sensitivity can be changed only in the settings file. The text uses Archivo Expanded, which is built into the `.exe` under the SIL Open Font License. Changes apply immediately. The window follows the Windows light or dark theme.
+The settings window shows a 3D touchpad covered in dots. The dots under a finger rise and turn green, and a strip lights up where it is touched. Clicking a strip, a corner spot or a label selects it. Slide and Tap switch between the two settings of an edge; a corner has Tap, Double tap, and Hold tabs. Tiles choose the action, sliders choose corner width, hold duration, and seek interval, and buttons choose edge direction. A tap shortcut is recorded by clicking the field with its keys. The sensitivity can be changed only in the settings file. The text uses Archivo Expanded, which is built into the `.exe` under the SIL Open Font License. Changes apply immediately. The window follows the Windows light or dark theme.
+
+Corner width changes the visible corner spot and shortens the adjacent horizontal strip at that end. The vertical strips keep their configured lengths. Each strip is drawn independently; where strips overlap, alternating two-tone marks show both. Timed seek actions are available on corner gestures, while video position on an edge is controlled by sliding along that edge.
 
 A row of programs at the top of the window chooses what the settings are for. **All** is the normal setup, and each other button is one program with its icon. The selected program shows its name. Programs that do not fit leave the row from the end, except the selected one, and a `+3` button lists them. The plus button lists the programs that are open and adds one, and with a program selected it can also remove it. For a program, a line under the touchpad says whether the open page has a change, with an Undo button, and a switch turns gestures off in it, which makes the settings below faint. A choice that comes from the normal setup has a dashed outline, a width from the normal setup has a hollow knob, and an edge or corner with a change has a green dot on the touchpad. Adding or removing a program saves the file at once.
 
@@ -160,7 +163,7 @@ Done when the downloaded `.exe` runs on this laptop and the speed limits pass ag
 - Gestures may not work while an app running as administrator is in front.
 - The window switcher does not show windows on other virtual desktops.
 - Windows of programs that run as administrator may show only their icon in the window switcher.
-- A tap within 12 mm of an edge or corner that has a tap action no longer clicks.
+- A tap with an assigned action replaces the click. A single tap on a corner with double tap enabled can take up to 350 ms to run while the app waits for its pair.
 - A click from a separate mouse while a finger can still tap an action, or within 150 ms after such a tap, is taken for the tap's click and lost.
 - The tap numbers come from one person and one touchpad, and real typing is not tested yet.
 - A palm that brushes an edge more than 500 ms after the last key can still count as a tap.

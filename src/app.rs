@@ -16,11 +16,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{Error, Result, w};
 
 use crate::actions::Actions;
-use crate::config::{Action, Config, ConfigFile, EdgeSettings, TapAction};
+use crate::config::{Action, Config, ConfigFile, EdgeSettings, Gesture};
 use crate::cursor::{self, MouseHook};
 use crate::foreground;
 use crate::gesture::{Edge, Event, Recognizer, Spot, Strips};
-use crate::tap::Taps;
+use crate::tap::{Single, Taps};
 use crate::touchpad::{self, Input, Touches, Touchpad};
 use crate::tray::{Request, Tray};
 use crate::typing::{self, Sender};
@@ -205,7 +205,10 @@ impl App {
         let received = Instant::now();
         match typing::sender(handle) {
             Some(Sender::Device) => {}
-            Some(Sender::Keyboard) => return cursor::with_taps(|taps| taps.on_key(received)),
+            Some(Sender::Keyboard) => {
+                cursor::with_taps(|taps| taps.on_key(received));
+                return self.finish_singles(Some(received));
+            }
             // `Input::read` below would copy the data of a key, so nothing that
             // could be one gets there.
             Some(Sender::Program) | None => return,
@@ -235,8 +238,11 @@ impl App {
                 let edges = self.pads[index].recognizer.pending_edges();
                 self.actions.prepare(&self.here, edges);
             }
-            if let Some(spot) = self.tap(index, &touches, stopped, held, received) {
-                self.actions.tap(spot, &self.here);
+            let tapped = self.tap(index, &touches, stopped, held, received);
+            // A waiting tap that this report ended runs before the tap that did.
+            self.finish_singles(Some(received));
+            if let Some((spot, gesture)) = tapped {
+                self.actions.tap(spot, gesture, &self.here);
             }
         }
         self.watch_clicks(received);
@@ -251,15 +257,21 @@ impl App {
         stopped: bool,
         held: bool,
         received: Instant,
-    ) -> Option<Spot> {
+    ) -> Option<(Spot, Gesture)> {
         let touchpad = &self.pads[pad].touchpad;
         let size = (touchpad.width(), touchpad.height());
         let here = &self.here;
         cursor::with_taps(|taps| {
             // A click of the touch before can still hold its button down.
             let blocked = stopped || (held && !taps.may_hold_click(received));
-            let action_at = |spot| *here.tap(spot) != TapAction::Off;
+            let action_at = |spot| {
+                here.enabled(spot, Gesture::Tap)
+                    || (matches!(spot, Spot::Corner(_))
+                        && (here.enabled(spot, Gesture::DoubleTap)
+                            || here.enabled(spot, Gesture::Hold)))
+            };
             taps.update(touches, received, blocked, size, action_at)
+                .map(|spot| (spot, taps.gesture))
         })
     }
 
@@ -278,11 +290,33 @@ impl App {
         }
     }
 
+    /// Runs the taps that are over. The taps are borrowed only while one is
+    /// taken, because replaying a click runs the mouse hook.
+    fn finish_singles(&mut self, now: Option<Instant>) {
+        // A click would land where the cursor is frozen, or in the window
+        // switcher, which is open for as long as its slide lasts.
+        let clicks = self.freeze.is_none() && !self.sliding;
+        while let Some(single) = cursor::with_taps(|taps| taps.pending_single(now, clicks)) {
+            match single {
+                Single::Action(spot) => self.actions.tap(spot, Gesture::Tap, &self.here),
+                Single::Click(button) => crate::keys::click(button),
+            }
+        }
+    }
+
     /// Takes the hook away when it is no longer needed, or when reports stop.
     fn on_click_watch(&mut self) {
-        if self.last_report.elapsed() > SILENCE {
-            cursor::with_taps(Taps::reset);
-        }
+        let paused = self.tray.is_paused();
+        let silent = self.last_report.elapsed() > SILENCE;
+        cursor::with_taps(|taps| {
+            // A pause waits for the lift that makes up for a blocked click.
+            if silent || (paused && !taps.holds_click()) {
+                taps.reset();
+            }
+        });
+        // Even while paused or where gestures are off, because the tap was made
+        // before, and its click is blocked already.
+        self.finish_singles(Some(Instant::now()));
         self.watch_clicks(Instant::now());
     }
 
@@ -291,8 +325,28 @@ impl App {
     fn on_touch(&mut self, pad: usize) {
         self.reload_settings();
         let (app, here) = settings_in_front(&self.config, &mut self.products);
+        // A waiting tap runs with the settings it was made under.
+        if here != self.here {
+            self.finish_singles(None);
+        }
         self.disabled_here = app.is_some_and(|i| !self.config.apps[i].gestures);
         self.pads[pad].recognizer.set_strips(strips(&here));
+        cursor::with_taps(|taps| {
+            taps.widths = here.corner_widths;
+            taps.hold_tenths = here.hold_tenths;
+            let corners = [
+                crate::gesture::Corner::TopLeft,
+                crate::gesture::Corner::TopRight,
+                crate::gesture::Corner::BottomLeft,
+                crate::gesture::Corner::BottomRight,
+            ];
+            taps.doubles = corners.map(|c| here.enabled(Spot::Corner(c), Gesture::DoubleTap));
+            taps.holds = corners.map(|c| here.enabled(Spot::Corner(c), Gesture::Hold));
+            taps.double_only = corners
+                .map(|c| !here.enabled(Spot::Corner(c), Gesture::Tap) && taps.doubles[c as usize]);
+            taps.hold_only = corners
+                .map(|c| !here.enabled(Spot::Corner(c), Gesture::Tap) && !taps.doubles[c as usize]);
+        });
         self.here = here;
     }
 
@@ -344,6 +398,9 @@ impl App {
     fn on_event(&mut self, event: Event, pad: usize, received: Instant) {
         match event {
             Event::Started(edge) => {
+                cursor::with_taps(Taps::slide_started);
+                // The tap that the slide ended runs while the cursor is free.
+                self.finish_singles(Some(received));
                 self.sliding = true;
                 self.hold_cursor();
                 unsafe { SetTimer(Some(self.window), WATCHDOG, WATCHDOG_MS, None) };

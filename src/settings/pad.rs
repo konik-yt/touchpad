@@ -39,6 +39,7 @@ const REACH: f32 = 12.0;
 const INSET: f32 = 1.6;
 /// How far every bar stops from the corners of the pad.
 const BAR_END: f32 = 11.0;
+const CORNER_GAP: f32 = 3.0;
 const LIGHT_REACH: f32 = 16.0;
 const HALO: f32 = 5.0;
 /// How far the middle of a corner spot is from both sides, and its radius.
@@ -85,6 +86,7 @@ struct Dot {
 pub struct Pad {
     width: f32,
     height: f32,
+    corner_widths: [u8; 4],
     zoom: f32,
     center: Point,
     /// How flat a circle on the pad looks.
@@ -96,6 +98,7 @@ pub struct Pad {
     /// How far from the side of the pad each light reaches. It follows the
     /// width of the strip.
     reach: [f32; 4],
+    active: [bool; 4],
     touches: Vec<Point>,
     /// How much of each pixel belongs to the top of the pad.
     top: Vec<u8>,
@@ -156,6 +159,7 @@ impl Pad {
     pub fn new((width, height): (f64, f64), widths: &Widths) -> Self {
         let mut pad = Self {
             width: width as f32,
+            corner_widths: [12; 4],
             height: height as f32,
             zoom: 1.0,
             center: (0.0, 0.0),
@@ -164,6 +168,7 @@ impl Pad {
             lit: [0.0; 4],
             spot: [0.5; 4],
             reach: widths.map(|w| reach(w.unwrap_or(8.0))),
+            active: widths.map(|width| width.is_some()),
             touches: Vec::new(),
             top: Vec::new(),
         };
@@ -265,7 +270,33 @@ impl Pad {
         points
     }
 
+    fn ends(&self, edge: Edge) -> (f32, f32) {
+        let length = if edge.is_level() {
+            self.width
+        } else {
+            self.height
+        };
+        let mut start = BAR_END;
+        let mut end = length - BAR_END;
+        if edge.is_level() {
+            let (left, right) = if edge == Edge::Top {
+                (Corner::TopLeft, Corner::TopRight)
+            } else {
+                (Corner::BottomLeft, Corner::BottomRight)
+            };
+            start = start.max(self.spot_bar(left).ends().1 + CORNER_GAP);
+            end = end.min(self.spot_bar(right).ends().0 - CORNER_GAP);
+        }
+        if end - start < 2.0 {
+            return (length / 2.0 - 1.0, length / 2.0 + 1.0);
+        }
+        (start, end)
+    }
+
     fn bar(&self, edge: Edge) -> Bar {
+        let (start, end) = self.ends(edge);
+        let center = (start + end) / 2.0;
+        let span = (end - start) / 2.0;
         let (w, h) = (self.width, self.height);
         let deep = self.reach[edge as usize];
         let (middle, half) = ((INSET + deep) / 2.0, (deep - INSET) / 2.0);
@@ -278,24 +309,24 @@ impl Pad {
                     } else {
                         w - middle
                     },
-                    h / 2.0,
+                    center,
                 ),
-                half: (half, h / 2.0 - BAR_END),
-                radius,
+                half: (half, span),
+                radius: radius.min(span),
                 upright: true,
             }
         } else {
             Bar {
                 middle: (
-                    w / 2.0,
+                    center,
                     if edge == Edge::Top {
                         middle
                     } else {
                         h - middle
                     },
                 ),
-                half: (w / 2.0 - BAR_END, half),
-                radius,
+                half: (span, half),
+                radius: radius.min(span),
                 upright: false,
             }
         }
@@ -305,26 +336,31 @@ impl Pad {
         [x, self.width - x, self.height - y, y]
     }
 
+    pub fn set_corner_widths(&mut self, widths: [u8; 4]) {
+        self.corner_widths = widths;
+    }
+
+    fn spot_half(&self, corner: Corner) -> f32 {
+        f32::from(self.corner_widths[corner as usize]) / 2.0 - (SPOT_INSET - SPOT_RADIUS)
+    }
+
     fn spot_middle(&self, corner: Corner) -> Point {
-        let (near, far_x, far_y) = (
-            SPOT_INSET,
-            self.width - SPOT_INSET,
-            self.height - SPOT_INSET,
-        );
+        let inset = SPOT_INSET + self.spot_half(corner) - SPOT_RADIUS;
+        let (near, far_x, far_y) = (SPOT_INSET, self.width - inset, self.height - SPOT_INSET);
         match corner {
-            Corner::TopLeft => (near, near),
+            Corner::TopLeft => (inset, near),
             Corner::TopRight => (far_x, near),
-            Corner::BottomLeft => (near, far_y),
+            Corner::BottomLeft => (inset, far_y),
             Corner::BottomRight => (far_x, far_y),
         }
     }
 
-    /// A corner spot is a bar that is as long as it is wide.
+    /// The horizontal extent follows the configured corner width.
     fn spot_bar(&self, corner: Corner) -> Bar {
         Bar {
             middle: self.spot_middle(corner),
-            half: (SPOT_RADIUS, SPOT_RADIUS),
-            radius: SPOT_RADIUS,
+            half: (self.spot_half(corner), SPOT_RADIUS),
+            radius: self.spot_half(corner).min(SPOT_RADIUS),
             upright: false,
         }
     }
@@ -341,7 +377,7 @@ impl Pad {
         let (mut low, mut high) = ((f32::MAX, f32::MAX), (f32::MIN, f32::MIN));
         for i in 0..32 {
             let (sin, cos) = (i as f32 * PI / 16.0).sin_cos();
-            let point = self.project(x + SPOT_RADIUS * cos, y + SPOT_RADIUS * sin, 0.0);
+            let point = self.project(x + self.spot_half(corner) * cos, y + SPOT_RADIUS * sin, 0.0);
             low = (low.0.min(point.0), low.1.min(point.1));
             high = (high.0.max(point.0), high.1.max(point.1));
         }
@@ -356,10 +392,9 @@ impl Pad {
     /// The corner spot at a point in the window, or just beside it.
     pub fn corner_at(&self, point: Point) -> Option<Corner> {
         let place = self.to_pad(1.0, 0.0).apply(point);
-        CORNERS.into_iter().find(|&corner| {
-            let (x, y) = self.spot_middle(corner);
-            (place.0 - x).hypot(place.1 - y) <= SPOT_RADIUS + SPOT_REACH
-        })
+        CORNERS
+            .into_iter()
+            .find(|&corner| self.spot_bar(corner).distance(place) <= SPOT_REACH)
     }
 
     /// Whether a strip's light or a corner spot takes the place of a dot.
@@ -420,11 +455,13 @@ impl Pad {
 
     /// Whether the lights still have to follow a change of the widths.
     pub fn is_resizing(&self, widths: &Widths) -> bool {
-        (0..4).any(|i| self.reach[i] != reach(widths[i].unwrap_or(8.0)))
+        self.active != widths.map(|width| width.is_some())
+            || (0..4).any(|i| self.reach[i] != reach(widths[i].unwrap_or(8.0)))
     }
 
     /// Moves everything towards where it belongs. Returns whether it still moves.
     pub fn step(&mut self, widths: &Widths, seconds: f32, animate: bool) -> bool {
+        self.active = widths.map(|width| width.is_some());
         let share = |speed: f32| {
             if animate {
                 1.0 - (-seconds * speed).exp()
@@ -613,7 +650,7 @@ impl Pad {
                 light,
                 groove: rgb(colors.groove),
             };
-            let reach = SPOT_RADIUS + HALO;
+            let reach = bar.half.0.max(SPOT_RADIUS) + HALO;
             let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(x, y)| {
                 let (x, y) = (bar.middle.0 + x * reach, bar.middle.1 + y * reach);
                 to_pixels(self.project(x, y, 0.0))
@@ -968,7 +1005,7 @@ mod tests {
             for (dx, dy) in [(0.0, 0.0), (4.9, 0.0), (-4.9, 0.0), (0.0, 4.9), (0.0, -4.9)] {
                 assert_eq!(at(dx, dy), Some(corner), "{dx} {dy}");
             }
-            for (dx, dy) in [(5.2, 0.0), (-5.2, 0.0), (0.0, 5.2), (0.0, -5.2), (4.0, 4.0)] {
+            for (dx, dy) in [(6.7, 0.0), (-6.7, 0.0), (0.0, 5.2), (0.0, -5.2), (5.5, 4.0)] {
                 assert_eq!(at(dx, dy), None, "{dx} {dy}");
             }
         }
@@ -1011,7 +1048,39 @@ mod tests {
     }
 
     #[test]
-    fn a_wide_bar_does_not_shorten_another() {
+    fn expanding_a_corner_pushes_back_only_its_end_of_the_strip() {
+        let mut pad = Pad::new((117.0, 72.0), &WIDTHS);
+        let before = EDGES.map(|edge| pad.bar(edge).ends());
+        for corner in CORNERS {
+            let mut widths = [12; 4];
+            widths[corner as usize] = 30;
+            pad.set_corner_widths(widths);
+            let edge = match corner {
+                Corner::TopLeft | Corner::TopRight => Edge::Top,
+                _ => Edge::Bottom,
+            };
+            let (start, end) = pad.bar(edge).ends();
+            let (left, right) = pad.spot_bar(corner).ends();
+            let original = before[edge as usize];
+            if matches!(corner, Corner::TopLeft | Corner::BottomLeft) {
+                assert_eq!(start, right + CORNER_GAP);
+                assert_eq!(end, original.1);
+            } else {
+                assert_eq!(end, left - CORNER_GAP);
+                assert_eq!(start, original.0);
+            }
+            for other in EDGES {
+                if other != edge {
+                    assert_eq!(pad.bar(other).ends(), before[other as usize]);
+                }
+            }
+            pad.set_corner_widths([12; 4]);
+            assert_eq!(pad.bar(edge).ends(), original);
+        }
+    }
+
+    #[test]
+    fn resizing_any_strip_preserves_all_strip_ends() {
         let mut pad = Pad::new((117.0, 72.0), &WIDTHS);
         let ends = |pad: &Pad| EDGES.map(|edge| pad.bar(edge).ends());
         let before = ends(&pad);
@@ -1019,6 +1088,8 @@ mod tests {
             let mut widths = WIDTHS;
             widths[i] = Some(30.0);
             settle(&mut pad, &widths);
+            assert_eq!(ends(&pad), before);
+            settle(&mut pad, &WIDTHS);
             assert_eq!(ends(&pad), before);
         }
     }
