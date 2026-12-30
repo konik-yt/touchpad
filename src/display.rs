@@ -22,6 +22,17 @@ pub fn info(monitor: HMONITOR) -> Result<MONITORINFO> {
     Ok(info)
 }
 
+/// A point on the only screen that tests may show windows on, such as
+/// `TOUCHPAD_TEST_SCREEN=3000,0`. `None` outside of tests.
+pub fn test_point() -> Option<(i32, i32)> {
+    if !cfg!(test) {
+        return None;
+    }
+    let value = std::env::var("TOUCHPAD_TEST_SCREEN").ok()?;
+    let (x, y) = value.split_once(',')?;
+    Some((x.parse().ok()?, y.parse().ok()?))
+}
+
 /// The scaling of a screen, which is 1 at 100%.
 pub fn scale(monitor: HMONITOR) -> Result<f32> {
     let (mut dpi, mut unused) = (96, 96);

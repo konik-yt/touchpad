@@ -23,6 +23,7 @@ pub struct Config {
     /// names into `apps`, so this is empty afterwards.
     disabled_apps: Vec<String>,
     pub level_bar: bool,
+    pub live_switcher: bool,
     double_tap_corners: bool,
     pub corner_widths: [u8; 4],
     pub hold_tenths: [u8; 4],
@@ -522,6 +523,7 @@ impl Default for Config {
             apps: Vec::new(),
             disabled_apps: Vec::new(),
             level_bar: true,
+            live_switcher: false,
             double_tap_corners: false,
             corner_widths: [12; 4],
             hold_tenths: [30; 4],
@@ -797,6 +799,7 @@ impl Config {
             set(root, "disabled_apps", Array::new());
         }
         set(root, "level_bar", self.level_bar);
+        set(root, "live_switcher", self.live_switcher);
         root.remove("double_tap_corners");
         set(
             root,
@@ -1086,6 +1089,7 @@ mod tests {
                     apps: vec![program, App::new("game.exe".into(), None)],
                     disabled_apps: Vec::new(),
                     level_bar: false,
+                    live_switcher: true,
                     double_tap_corners: false,
                     corner_widths: [6, 12, 18, 30],
                     hold_tenths: [5, 15, 30, 50],

@@ -122,6 +122,7 @@ pub enum Id {
     Back,
     Screen(Screen),
     LevelBar,
+    LiveSwitcher,
     Startup,
     Updates,
     General,
@@ -893,6 +894,7 @@ impl View {
                 all.push((Id::Screen(screen), place));
             }
             all.push((Id::LevelBar, rect(380.0, 434.0, 300.0, 38.0)));
+            all.push((Id::LiveSwitcher, rect(40.0, 503.0, 300.0, 38.0)));
             all.push((Id::Startup, rect(380.0, 482.0, 300.0, 38.0)));
             all.push((Id::Updates, rect(380.0, 530.0, 300.0, 38.0)));
         } else if self.page() == Page::Tap {
@@ -1027,6 +1029,7 @@ impl View {
             Id::Direction(reversed) => self.edge().reversed == reversed,
             Id::General => self.general,
             Id::Screen(screen) => self.config.brightness_screen == screen,
+            Id::LiveSwitcher => self.config.live_switcher,
             _ => false,
         }
     }
@@ -1567,6 +1570,27 @@ impl View {
             Id::LevelBar => {
                 let on = self.config.level_bar;
                 p.toggle("Show the level on screen", on, place, hover);
+            }
+            Id::LiveSwitcher => {
+                let on = self.config.live_switcher;
+                p.text(
+                    "Window switcher",
+                    BOLD,
+                    13.0,
+                    Align::Left,
+                    place,
+                    p.colors.text,
+                );
+                let choice = rect(place.x + place.w - 90.0, place.y, 90.0, place.h);
+                let color = p.button(choice, 10.0, false, hover);
+                p.text(
+                    if on { "View 2" } else { "View 1" },
+                    BOLD,
+                    12.0,
+                    Align::Center,
+                    choice,
+                    color,
+                );
             }
             Id::Startup => {
                 let on = self.config.start_with_windows;

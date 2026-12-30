@@ -16,6 +16,7 @@ mod foreground;
 mod gesture;
 mod keys;
 mod level;
+mod live_switcher;
 mod logo;
 mod matrix;
 mod media;
@@ -52,6 +53,10 @@ fn main() {
         if let Err(e) = bench::run() {
             eprintln!("The bench stopped: {e}");
         }
+        return;
+    }
+    if std::env::args().nth(1).as_deref() == Some(live_switcher::ARGUMENT) {
+        live_switcher::run(&std::env::args().skip(2).collect::<Vec<_>>());
         return;
     }
     if std::env::args().nth(1).as_deref() == Some(switcher::ARGUMENT) {

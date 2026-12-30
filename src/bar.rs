@@ -245,7 +245,10 @@ fn show(window: HWND, edge: Edge, source: Source, value: usize) -> Result<()> {
 fn screen() -> Result<(RECT, f32)> {
     let mut cursor = POINT::default();
     let monitor = unsafe {
-        GetCursorPos(&mut cursor)?;
+        match display::test_point() {
+            Some((x, y)) => cursor = POINT { x, y },
+            None => GetCursorPos(&mut cursor)?,
+        }
         MonitorFromPoint(cursor, MONITOR_DEFAULTTOPRIMARY)
     };
     Ok((display::info(monitor)?.rcWork, display::scale(monitor)?))

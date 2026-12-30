@@ -29,7 +29,7 @@ Every tap starts off, so an update changes nothing until the user chooses an act
 10. If several players are open, video seek controls the one that is playing. If none is playing, it controls the one Windows shows in its media popup.
 11. If no player shares its length with Windows, video seek sends one arrow key press per 8 mm to the active window, at any distance from the edge. In a browser with no player, the video is still loading, so the slide waits for it and sends no keys.
 12. Previous or next track fires once per slide. If the player has no such track, a message says so. The key is still pressed, in case the player reports it wrongly.
-13. Windows shows a deck of the open windows in Alt+Tab order, advancing one card every 10 mm. Lifting the finger brings the chosen window to the front, and cancelling leaves the windows as they are.
+13. Windows shows the open windows in Alt+Tab order, advancing one card every 10 mm. Lifting the finger brings the chosen window to the front, and cancelling leaves the windows as they are.
 
 ## Tap rules
 
@@ -53,6 +53,7 @@ A click can arrive just before the report of the lift, or only after the next fi
 - The actions are volume, brightness, video seek, previous or next track, scroll, zoom, a custom pair of keyboard shortcuts, windows, and off.
 - Brightness can control the laptop screen, the external monitor or both. The default is the laptop screen. If no laptop screen is active, the app uses the external monitor.
 - The level bar can be turned off.
+- The window switcher has two views. View 1, the default, is a deck. View 2 is a row drawn on the graphics card.
 - Each program can also turn gestures off. The list of programs starts empty, and an old `disabled_apps` list still works.
 - Start with Windows is on by default.
 - Checking for updates is on by default. A new version is downloaded in the background and installed when the user restarts or quits the app.
@@ -94,7 +95,8 @@ The track action shows no level. It shows "No next track" or "No previous track"
 | External brightness | DDC/CI, on another thread, at a lower rate. |
 | Slow devices | Each thread keeps only the newest level and skips older ones, so a slow monitor cannot delay the gesture. |
 | Keys, scroll and zoom | The Windows SendInput call. |
-| Window switcher | Drawn on the CPU by several threads, straight into a window of its own, because GPU drawing takes more than 100 MB. The cards near the chosen one have pictures as sharp as the screen, and the others get sharper when the user moves to them. All pictures together take about 10 MB, and only while the deck is open. |
+| Window switcher | View 1 is drawn on the CPU by several threads, straight into a window of its own, because GPU drawing takes more than 100 MB. The cards near the chosen one have pictures as sharp as the screen, and the others get sharper when the user moves to them. All pictures together take about 10 MB, and only while the deck is open. View 2 is drawn with Direct3D in a process of its own, started from the same `.exe`, so all of its memory goes when the process ends. |
+| Window previews | Both views take the window in front live, and keep small pictures (360 by 225 at most, 3 MB in all) so that a minimized window can still show what was in it. A window that blocks screen capture is never pictured, and its kept picture is dropped. This also holds for a window that starts to block it while a switcher is open. View 2 then draws black behind the row, as its picture of the screen may have that window in it. |
 | Programs | The program in front is found by its file name and the product name in its version information, when a finger lands. The changes of that program are merged into a full set of settings, so the recognizer and the actions never know about programs. |
 | Settings window | A separate process started from the same `.exe`. Closing it frees its memory. |
 | Start animation | `splash.rs`, a separate process started as `touchpad splash`. The app starts it after it finds a touchpad, and a second copy of the app plays it itself. The process takes the focus and then opens the settings window itself, because Windows gives the focus only to the program that already has it. The entry that starts the app with Windows, and the restart for an update, pass `startup`, which skips the animation and the window. |
@@ -117,6 +119,19 @@ We measure these on a release build before publishing.
 | Laptop brightness change after the app receives movement | Within 30 ms |
 | CPU while the touchpad is idle | Near 0% |
 | Memory with the settings window closed | Under 30 MB |
+| Memory while View 1 is open | Under 25 MB |
+| Memory of the app after View 2 closed | Under 30 MB |
+
+Measured on 2026-12-30 with the memory audit in `bench.rs`, on a 2560 by 1600 screen with a full screen window that changes ten times a second in front. Both figures are the private working set and the private bytes.
+
+| State | Private working set | Private bytes |
+| --- | --- | --- |
+| View 1 open | 13.4 to 15.1 MB | 15.2 to 16.9 MB |
+| View 2 open, the app | 5.2 to 5.9 MB | 6.8 to 8.3 MB |
+| View 2 open, its process | 137 to 149 MB | 155 to 165 MB |
+| Idle after View 2, its process ended | 5.7 to 5.9 MB | 7.3 to 7.4 MB |
+
+With a 1600 by 1000 window in front, View 1 took up to 12.5 MB and the process of View 2 about 106 MB (15 and 120 MB of private bytes).
 
 In an early check, five laptop brightness calls took 8 to 29 ms each, so the 30 ms limit has little room. Stage 1 will time more calls and try a faster method if needed.
 
@@ -162,6 +177,7 @@ Done when the downloaded `.exe` runs on this laptop and the speed limits pass ag
 
 - Gestures may not work while an app running as administrator is in front.
 - The window switcher does not show windows on other virtual desktops.
+- View 2 takes 200 to 250 ms to appear if its process has to start during the slide. The app starts it when the finger lands, which hides most of that. If it is not on the screen 1.5 s after the slide starts, which can happen on the first use after an update, View 1 takes that slide.
 - Windows of programs that run as administrator may show only their icon in the window switcher.
 - A tap with an assigned action replaces the click. A single tap on a corner with double tap enabled can take up to 350 ms to run while the app waits for its pair.
 - A click from a separate mouse while a finger can still tap an action, or within 150 ms after such a tap, is taken for the tap's click and lost.

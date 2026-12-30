@@ -23,7 +23,7 @@ const MOST_PIXELS: u32 = 1_100_000;
 /// middle of the deck.
 type Detail = u8;
 /// The smallest pictures, for cards far from the middle.
-const COARSEST: Detail = 2;
+pub const COARSEST: Detail = 2;
 pub const NO_PICTURE: Detail = Detail::MAX;
 
 pub enum Loaded {
@@ -127,6 +127,7 @@ impl Loader {
     /// the cards in the middle of the deck. `has_first` says that the first card
     /// has its sharpest picture.
     pub fn start(
+        saved: Vec<Option<Texture>>,
         windows: &[Window],
         sizes: Vec<(u32, u32)>,
         has_first: bool,
@@ -136,7 +137,11 @@ impl Loader {
     ) -> Self {
         let mut pictures = Pictures {
             here: vec![NO_PICTURE; sizes.len()],
-            failed: windows.iter().map(|window| window.minimized).collect(),
+            failed: windows
+                .iter()
+                .zip(&saved)
+                .map(|(window, picture)| window.minimized && picture.is_none())
+                .collect(),
             sizes,
             order: Vec::new(),
             wanted: Vec::new(),
@@ -158,7 +163,7 @@ impl Loader {
         let picture_sender = sender.clone();
         let _ = thread::Builder::new()
             .stack_size(256 * 1024)
-            .spawn(move || load_pictures(&all, &next, &picture_sender, overlay));
+            .spawn(move || load_pictures(&all, &saved, &next, &picture_sender, overlay));
 
         let windows: Vec<_> = order.iter().map(|&i| (i, windows[i].clone())).collect();
         let _ = thread::Builder::new()
@@ -204,7 +209,13 @@ impl Drop for Loader {
     }
 }
 
-fn load_pictures(windows: &[Window], queue: &Queue, sender: &SyncSender<Loaded>, overlay: isize) {
+fn load_pictures(
+    windows: &[Window],
+    saved: &[Option<Texture>],
+    queue: &Queue,
+    sender: &SyncSender<Loaded>,
+    overlay: isize,
+) {
     let mut pictures = queue.pictures();
     while !pictures.closed {
         let Some(index) = pictures.next() else {
@@ -217,10 +228,14 @@ fn load_pictures(windows: &[Window], queue: &Queue, sender: &SyncSender<Loaded>,
         // It counts from now on, so a change while it loads is not missed.
         let before = std::mem::replace(&mut pictures.here[index], detail);
         drop(pictures);
-        let texture = open::picture(&windows[index], size, |w, h, pixels| {
-            Texture::new((w, h), pixels, detail)
-        });
-        let loaded = texture.flatten();
+        let loaded = if windows[index].minimized {
+            saved[index].clone()
+        } else {
+            open::picture(&windows[index], size, |w, h, pixels| {
+                Texture::new((w, h), pixels, detail)
+            })
+            .flatten()
+        };
         let failed = loaded.is_none();
         if let Some(texture) = loaded {
             if sender.send(Loaded::Picture(index, texture)).is_err() {

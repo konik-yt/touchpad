@@ -177,6 +177,15 @@ fn deck_y(overlay: (f32, f32)) -> f32 {
     (overlay.1 * DECK_Y).round()
 }
 
+/// How many cards the choice moves when the finger is this far from the chosen
+/// one. Zero until it is far enough, so a short slide goes to the next window.
+pub fn cards_to_go(away: f64) -> i64 {
+    if away.abs() <= HOLD {
+        return 0;
+    }
+    ((away.abs() - HOLD).ceil() * away.signum()) as i64
+}
+
 /// The size of a card in the middle of the deck. Both sides are even.
 pub fn card_size(overlay: (f32, f32), aspect: f32) -> (f32, f32) {
     let aspect = aspect.clamp(0.6, 2.2);
@@ -245,11 +254,11 @@ impl Scene {
             return false;
         }
         self.finger += f64::from(cards);
-        let away = self.finger - self.target as f64;
-        if away.abs() <= HOLD {
+        let cards = cards_to_go(self.finger - self.target as f64);
+        if cards == 0 {
             return false;
         }
-        self.target += ((away.abs() - HOLD).ceil() * away.signum()) as i64;
+        self.target += cards;
         if !self.animate {
             self.jump();
         }

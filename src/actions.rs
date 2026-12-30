@@ -12,8 +12,10 @@ use crate::external::External;
 use crate::gesture::{Corner, Edge, Spot};
 use crate::keys;
 use crate::level::Slider;
+use crate::live_switcher;
 use crate::media::Media;
 use crate::switcher::Switcher;
+use crate::switcher::previews::Shared;
 use crate::volume::Volume;
 
 /// How far the finger moves for each key press or wheel notch.
@@ -41,6 +43,13 @@ pub struct Actions {
     external: Slider,
     media: Media,
     switcher: Switcher,
+    /// View 2, once a slide needs it. It gives the slide to View 1 if it cannot
+    /// show it.
+    live_switcher: Option<live_switcher::Switcher>,
+    /// View 1 is chosen, so View 2 goes as soon as no slide runs.
+    view_1_chosen: bool,
+    /// The small pictures that both views keep.
+    previews: Shared,
     bar: Bar,
     slide: Option<Slide>,
 }
@@ -63,6 +72,7 @@ enum Kind {
     Scroll { horizontal: bool, steps: Steps },
     Zoom { steps: Steps },
     Windows,
+    LiveWindows,
 }
 
 struct KeyPair {
@@ -83,6 +93,7 @@ impl Actions {
     pub fn new() -> Self {
         let bar = Bar::spawn();
         let show = |source| move |level| bar.level(source, level);
+        let previews = Shared::default();
         Self {
             volume: Slider::spawn("volume", Volume::open, show(Source::Volume)),
             laptop: Slider::spawn("brightness", Brightness::open, show(Source::Laptop)),
@@ -95,16 +106,48 @@ impl Actions {
                 move |position, length| bar.time(position, length),
                 move |forward| bar.no_track(forward),
             ),
-            switcher: Switcher::spawn(),
+            switcher: Switcher::spawn(previews.clone()),
+            live_switcher: None,
+            view_1_chosen: false,
+            previews,
             bar,
             slide: None,
         }
     }
 
     /// Prepares the window switcher if the pending touch could start it.
-    pub fn prepare(&self, config: &Config, edges: [Option<Edge>; 2]) {
-        if needs_switcher(config, edges) {
+    pub fn prepare(&mut self, config: &Config, edges: [Option<Edge>; 2]) {
+        if !needs_switcher(config, edges) {
+            return;
+        }
+        if !config.live_switcher {
             self.switcher.prepare();
+        } else if !self.view_1_chosen {
+            self.live_switcher().prepare();
+        }
+    }
+
+    fn live_switcher(&mut self) -> &live_switcher::Switcher {
+        self.live_switcher.get_or_insert_with(|| {
+            live_switcher::Switcher::start(
+                self.switcher.clone(),
+                self.previews.clone(),
+                display::test_point(),
+            )
+        })
+    }
+
+    /// Takes note of the view that the settings file names. Choosing View 1
+    /// releases View 2 and the kept pictures.
+    pub fn choose_view(&mut self, live_switcher: bool) {
+        self.view_1_chosen = !live_switcher;
+        self.release_view_2();
+    }
+
+    /// A slide ends in the view it began in, so View 2 stays while one runs.
+    fn release_view_2(&mut self) {
+        if self.view_1_chosen && self.slide.is_none() {
+            self.live_switcher = None;
         }
     }
 
@@ -165,6 +208,11 @@ impl Actions {
                 steps: Steps::new(STEP_MM / f64::from(keys::NOTCH)),
             },
             Action::Zoom => Kind::Zoom { steps },
+            Action::Windows if config.live_switcher => {
+                self.bar.begin(edge, None);
+                self.live_switcher().begin();
+                Kind::LiveWindows
+            }
             Action::Windows => {
                 self.bar.begin(edge, None);
                 self.switcher.begin();
@@ -251,6 +299,11 @@ impl Actions {
                 }
             }
             Kind::Windows => self.switcher.add((mm / WINDOW_MM) as f32),
+            Kind::LiveWindows => {
+                if let Some(switcher) = &self.live_switcher {
+                    switcher.add((mm / WINDOW_MM) as f32);
+                }
+            }
         }
     }
 
@@ -276,8 +329,18 @@ impl Actions {
                     self.switcher.end();
                 }
             }
+            Some(Kind::LiveWindows) => {
+                if let Some(switcher) = &self.live_switcher {
+                    if cancelled {
+                        switcher.cancel();
+                    } else {
+                        switcher.end();
+                    }
+                }
+            }
             _ => {}
         }
+        self.release_view_2();
     }
 }
 
@@ -423,6 +486,26 @@ mod tests {
         assert_eq!(screens(Screen::External, true), (false, true));
         assert_eq!(screens(Screen::Both, true), (true, true));
         assert_eq!(screens(Screen::Both, false), (false, true));
+    }
+
+    #[test]
+    fn view_2_stays_until_the_slide_in_it_ends() {
+        let mut actions = Actions::new();
+        // Its thread starts, but no process until a slide asks for one.
+        actions.live_switcher();
+        actions.slide = Some(Slide {
+            kind: Kind::LiveWindows,
+            scale: 1.0,
+            full_mm: 1.0,
+        });
+        // The settings file now says View 1.
+        actions.choose_view(false);
+        assert!(
+            actions.live_switcher.is_some(),
+            "the slide has to end there"
+        );
+        actions.end();
+        assert!(actions.live_switcher.is_none());
     }
 
     #[test]

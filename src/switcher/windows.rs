@@ -97,9 +97,7 @@ pub fn picture<T>(
     if unsafe { IsIconic(hwnd) }.as_bool() || ask(hwnd, WM_NULL, 0, 200).is_none() {
         return None;
     }
-    let mut protection = 0;
-    unsafe { GetWindowDisplayAffinity(hwnd, &mut protection) }.ok()?;
-    if protection != WDA_NONE.0 {
+    if !can_capture(window.handle) {
         return None;
     }
 
@@ -236,18 +234,12 @@ unsafe extern "system" fn find_child(child: HWND, param: LPARAM) -> BOOL {
 
 /// Brings a window to the front, and opens it again if it is minimized. Returns
 /// whether it is in front afterwards.
-pub fn activate(window: &Window) -> bool {
-    let hwnd = window.hwnd();
+pub fn activate(window: isize) -> bool {
+    let hwnd = HWND(window as _);
     if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
         return false;
     }
-    // An open dialog blocks the window that owns it, so the dialog goes in front.
-    // Other popups, such as a search box, leave the window enabled.
-    let is_blocked = !unsafe { IsWindowEnabled(hwnd) }.as_bool();
-    let dialog = with_owners(last_popup(hwnd))
-        .take_while(|&window| window != hwnd)
-        .find(|&window| is_blocked && is_shown(window));
-    let target = dialog.unwrap_or(hwnd);
+    let target = to_bring_forward(hwnd);
 
     // Windows only lets the process with the last input change the window in
     // front. An empty mouse move makes that this process, without any key.
@@ -279,6 +271,17 @@ pub fn activate(window: &Window) -> bool {
         }
         thread::sleep(Duration::from_millis(5));
     }
+}
+
+/// The window that goes to the front for this one. An open dialog blocks the
+/// window that owns it, so the dialog goes in front. Other popups, such as a
+/// search box, leave the window enabled.
+fn to_bring_forward(hwnd: HWND) -> HWND {
+    let is_blocked = !unsafe { IsWindowEnabled(hwnd) }.as_bool();
+    with_owners(last_popup(hwnd))
+        .take_while(|&window| window != hwnd)
+        .find(|&window| is_blocked && is_shown(window))
+        .unwrap_or(hwnd)
 }
 
 /// Opens a minimized window again, without waiting for a program that hangs.
@@ -428,11 +431,11 @@ impl Drop for Ddb {
 }
 
 /// A bitmap in memory that Windows can draw on.
-pub(super) struct Dib {
-    pub(super) dc: HDC,
+pub struct Dib {
+    pub dc: HDC,
     /// Freed after `drop` has deleted the DC that uses it.
     _bitmap: Owned<HBITMAP>,
-    pub(super) pixels: *mut u32,
+    pub pixels: *mut u32,
     len: usize,
 }
 
@@ -440,7 +443,7 @@ pub(super) struct Dib {
 unsafe impl Send for Dib {}
 
 impl Dib {
-    pub(super) fn new(width: u32, height: u32) -> Option<Self> {
+    pub fn new(width: u32, height: u32) -> Option<Self> {
         let mut memory = null_mut();
         let info = bitmap_info(width as i32, height as i32);
         unsafe {
@@ -468,6 +471,17 @@ impl Dib {
             slice::from_raw_parts(self.pixels, self.len)
         }
     }
+
+    /// The pixels as bytes, blue, green, red and alpha, with every pixel solid.
+    /// GDI leaves the alpha without a meaning.
+    pub fn solid_bytes(&mut self) -> &[u8] {
+        unsafe {
+            let _ = GdiFlush();
+            let pixels = slice::from_raw_parts_mut(self.pixels, self.len);
+            pixels.iter_mut().for_each(|pixel| *pixel |= OPAQUE);
+            slice::from_raw_parts(self.pixels.cast(), self.len * 4)
+        }
+    }
 }
 
 impl Drop for Dib {
@@ -487,8 +501,58 @@ fn crop(window: RECT, visible: RECT) -> Option<RECT> {
     (part.left < part.right && part.top < part.bottom).then_some(part)
 }
 
+/// Whether a window lets its content be captured. False for a window that is
+/// gone.
+pub fn can_capture(window: isize) -> bool {
+    let mut protection = 0;
+    let found = unsafe { GetWindowDisplayAffinity(HWND(window as _), &mut protection) };
+    found.is_ok() && protection == WDA_NONE.0
+}
+
+/// Which windows of an open switcher block capture, by their place in its list.
+/// One that has blocked it stays so until the switcher closes, so no picture of
+/// it comes back. A window that is gone counts too, as it cannot be asked.
+pub struct Blocked(Vec<bool>);
+
+impl Blocked {
+    /// Notes the windows that block it as the switcher opens. They get no
+    /// pictures, and none of them is in a picture of the screen.
+    pub fn new(windows: &[Window], can_capture: impl Fn(isize) -> bool) -> Self {
+        Self(windows.iter().map(|w| !can_capture(w.handle)).collect())
+    }
+
+    /// The windows that have started to block it since the last look.
+    pub fn newly(&mut self, windows: &[Window], can_capture: impl Fn(isize) -> bool) -> Vec<usize> {
+        let mut newly = Vec::new();
+        for (index, (blocked, window)) in self.0.iter_mut().zip(windows).enumerate() {
+            if !*blocked && !can_capture(window.handle) {
+                *blocked = true;
+                newly.push(index);
+            }
+        }
+        newly
+    }
+
+    pub fn has(&self, index: usize) -> bool {
+        self.0.get(index) == Some(&true)
+    }
+
+    /// Every window that blocks it, by its place in the list.
+    pub fn all(&self) -> impl Iterator<Item = usize> {
+        (0..self.0.len()).filter(|&index| self.has(index))
+    }
+}
+
+/// The process and the thread that own a window, which tell windows apart when
+/// Windows gives the handle of a closed one to a new one.
+pub fn owner(window: isize) -> Option<(u32, u32)> {
+    let mut process = 0;
+    let thread = unsafe { GetWindowThreadProcessId(HWND(window as _), Some(&mut process)) };
+    (thread != 0).then_some((process, thread))
+}
+
 /// The size that fits into `limit` with the same shape, but never a larger one.
-fn fit((width, height): (u32, u32), limit: (u32, u32)) -> (u32, u32) {
+pub fn fit((width, height): (u32, u32), limit: (u32, u32)) -> (u32, u32) {
     let (w, h) = (f64::from(width), f64::from(height));
     let scale = (f64::from(limit.0) / w)
         .min(f64::from(limit.1) / h)
@@ -721,9 +785,10 @@ mod tests {
     use windows::Win32::System::StationsAndDesktops::{
         CloseDesktop, CreateDesktopW, DESKTOP_CONTROL_FLAGS, HDESK, SetThreadDesktop,
     };
-    use windows::Win32::UI::Input::KeyboardAndMouse::SetActiveWindow;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetActiveWindow};
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateIconIndirect, CreateWindowExW, DestroyWindow, SetWindowTextW, WS_POPUP, WS_VISIBLE,
+        CreateIconIndirect, CreateWindowExW, DestroyWindow, SetWindowDisplayAffinity,
+        SetWindowTextW, WDA_EXCLUDEFROMCAPTURE, WDA_MONITOR, WS_POPUP, WS_VISIBLE,
     };
     use windows::core::{HSTRING, PCWSTR, w};
 
@@ -739,6 +804,55 @@ mod tests {
     }
 
     #[test]
+    fn a_window_that_blocks_capture_cannot_be_captured() {
+        // It is never shown, so it cannot take the focus.
+        let window = unsafe {
+            let (class, none) = (w!("Static"), WINDOW_EX_STYLE(0));
+            CreateWindowExW(
+                none, class, None, WS_POPUP, 0, 0, 9, 9, None, None, None, None,
+            )
+        }
+        .unwrap();
+        let handle = window.0 as isize;
+        assert!(can_capture(handle));
+        // Windows allows this only while it composes the desktop, which a build
+        // server may not do. There is then no protected window to test with.
+        if let Err(e) = unsafe { SetWindowDisplayAffinity(window, WDA_EXCLUDEFROMCAPTURE) } {
+            println!("This desktop cannot protect a window: {e}");
+            unsafe { DestroyWindow(window) }.unwrap();
+            return;
+        }
+        assert!(!can_capture(handle));
+        unsafe { SetWindowDisplayAffinity(window, WDA_MONITOR) }.unwrap();
+        assert!(!can_capture(handle));
+        unsafe { SetWindowDisplayAffinity(window, WDA_NONE) }.unwrap();
+        assert!(can_capture(handle));
+        assert!(owner(handle).is_some());
+        unsafe { DestroyWindow(window) }.unwrap();
+        assert!(!can_capture(handle));
+        assert_eq!(owner(handle), None);
+    }
+
+    #[test]
+    fn a_window_that_starts_to_block_capture_is_named_once_and_stays_blocked() {
+        let windows: Vec<_> = (1..=3)
+            .map(|handle| Window {
+                handle,
+                title: String::new(),
+                frame: rect(0, 0, 1, 1),
+                minimized: false,
+            })
+            .collect();
+        // The third blocks capture from the start, and the second starts to.
+        let mut blocked = Blocked::new(&windows, |window| window != 3);
+        assert!(blocked.newly(&windows, |window| window != 3).is_empty());
+        assert_eq!(blocked.newly(&windows, |window| window == 1), [1]);
+        assert!(blocked.newly(&windows, |_| true).is_empty());
+        assert!(!blocked.has(0) && blocked.has(1) && blocked.has(2));
+        assert_eq!(blocked.all().collect::<Vec<_>>(), [1, 2]);
+    }
+
+    #[test]
     fn a_window_that_is_gone_does_no_harm() {
         let gone = Window {
             handle: 0,
@@ -748,7 +862,7 @@ mod tests {
         };
         assert!(picture(&gone, (100, 100), |_, _, _| ()).is_none());
         assert!(icon(&gone, 32).is_none());
-        assert!(!activate(&gone));
+        assert!(!activate(gone.handle));
     }
 
     #[test]
@@ -797,9 +911,15 @@ mod tests {
         assert_eq!(unsafe { GetLastActivePopup(main) }, popup);
         assert_eq!(representative(main), main);
         assert_eq!(representative(popup), main);
+        // The popup leaves the window enabled, so the window itself comes forward.
+        assert_eq!(to_bring_forward(main), main);
 
         unsafe { SetWindowTextW(popup, w!("Dialog")) }.unwrap();
         assert_eq!(representative(main), popup);
+        // A dialog blocks its owner, so switching to the owner shows the dialog.
+        let _ = unsafe { EnableWindow(main, false) };
+        assert_eq!(to_bring_forward(main), popup);
+        assert_eq!(to_bring_forward(popup), popup);
         unsafe { DestroyWindow(main) }.unwrap();
     }
 

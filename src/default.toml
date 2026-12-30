@@ -7,6 +7,9 @@ brightness_screen = "laptop"
 # Shows a bar on the screen while the volume, brightness or video position changes.
 level_bar = true
 
+# Window switcher layout. False selects View 1 (original deck), true selects View 2 (row).
+live_switcher = false
+
 # Top left, top right, bottom left, bottom right.
 # Horizontal widths in millimetres (6 to 30). Corner depth is 12 mm.
 corner_widths = [12, 12, 12, 12]
