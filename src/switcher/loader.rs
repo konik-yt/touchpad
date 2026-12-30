@@ -4,8 +4,10 @@
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
+use std::time::Instant;
 
 use super::overlay::wake;
+use super::preview::Shot;
 use super::render::Texture;
 use super::windows::{self as open, Window};
 use super::{Picture, title};
@@ -27,7 +29,7 @@ pub const COARSEST: Detail = 2;
 pub const NO_PICTURE: Detail = Detail::MAX;
 
 pub enum Loaded {
-    Picture(usize, Texture),
+    Picture(Shot),
     Icon(usize, Picture),
     Title(usize, Picture),
 }
@@ -52,8 +54,9 @@ struct Pictures {
     wanted: Vec<Detail>,
     /// What was loaded and not made smaller since.
     here: Vec<Detail>,
-    /// Windows that gave no picture, so they are not asked again.
-    failed: Vec<bool>,
+    /// The best that each window can give. This is less than wanted after it gave
+    /// no picture, so it is not asked for the same again.
+    best: Vec<Detail>,
     closed: bool,
 }
 
@@ -79,7 +82,7 @@ impl Pictures {
     /// The next picture to load. The chosen card comes first. Then every card
     /// gets a picture before any other gets a better one.
     fn next(&self) -> Option<usize> {
-        let missing = |&&i: &&usize| !self.failed[i] && self.here[i] > self.wanted[i];
+        let missing = |&&i: &&usize| self.here[i] > self.possible(i);
         let first = self.order.first().filter(missing);
         first
             .or_else(|| {
@@ -88,6 +91,19 @@ impl Pictures {
             })
             .or_else(|| self.order.iter().find(missing))
             .copied()
+    }
+
+    fn possible(&self, index: usize) -> Detail {
+        self.wanted[index].max(self.best[index])
+    }
+
+    /// A window gave no picture. Its card keeps the one that it had `before`, or
+    /// gets the one `kept` from an earlier use, or stays without.
+    fn failed(&mut self, index: usize, before: Detail, kept: bool) {
+        let has = if kept { COARSEST } else { before };
+        self.best[index] = has;
+        // It may have been made smaller or dropped since the window was asked.
+        self.here[index] = self.here[index].max(has);
     }
 }
 
@@ -125,7 +141,8 @@ pub fn picture_size((w, h): (f32, f32)) -> (u32, u32) {
 impl Loader {
     /// Starts to load everything, the nearest cards first. `sizes` are those of
     /// the cards in the middle of the deck. `has_first` says that the first card
-    /// has its sharpest picture.
+    /// has its sharpest picture. `saved` are from an earlier use, for windows that
+    /// give no picture now.
     pub fn start(
         saved: Vec<Option<Texture>>,
         windows: &[Window],
@@ -137,11 +154,7 @@ impl Loader {
     ) -> Self {
         let mut pictures = Pictures {
             here: vec![NO_PICTURE; sizes.len()],
-            failed: windows
-                .iter()
-                .zip(&saved)
-                .map(|(window, picture)| window.minimized && picture.is_none())
-                .collect(),
+            best: vec![0; sizes.len()],
             sizes,
             order: Vec::new(),
             wanted: Vec::new(),
@@ -163,7 +176,7 @@ impl Loader {
         let picture_sender = sender.clone();
         let _ = thread::Builder::new()
             .stack_size(256 * 1024)
-            .spawn(move || load_pictures(&all, &saved, &next, &picture_sender, overlay));
+            .spawn(move || load_pictures(&all[..], saved, &next, &picture_sender, overlay));
 
         let windows: Vec<_> = order.iter().map(|&i| (i, windows[i].clone())).collect();
         let _ = thread::Builder::new()
@@ -209,9 +222,28 @@ impl Drop for Loader {
     }
 }
 
+/// Where the pictures come from, so that tests need no windows.
+trait Source {
+    fn picture(&self, index: usize, size: (u32, u32), detail: Detail) -> Option<Texture>;
+    fn can_capture(&self, index: usize) -> bool;
+}
+
+impl Source for [Window] {
+    fn picture(&self, index: usize, size: (u32, u32), detail: Detail) -> Option<Texture> {
+        open::picture(&self[index], size, |w, h, pixels| {
+            Texture::new((w, h), pixels, detail)
+        })
+        .flatten()
+    }
+
+    fn can_capture(&self, index: usize) -> bool {
+        open::can_capture(self[index].handle)
+    }
+}
+
 fn load_pictures(
-    windows: &[Window],
-    saved: &[Option<Texture>],
+    windows: &(impl Source + ?Sized),
+    mut saved: Vec<Option<Texture>>,
     queue: &Queue,
     sender: &SyncSender<Loaded>,
     overlay: isize,
@@ -223,30 +255,36 @@ fn load_pictures(
             pictures = woken.unwrap_or_else(|e| e.into_inner());
             continue;
         };
-        let detail = pictures.wanted[index];
+        let detail = pictures.possible(index);
         let size = reduced(pictures.sizes[index], detail);
         // It counts from now on, so a change while it loads is not missed.
         let before = std::mem::replace(&mut pictures.here[index], detail);
         drop(pictures);
-        let loaded = if windows[index].minimized {
-            saved[index].clone()
-        } else {
-            open::picture(&windows[index], size, |w, h, pixels| {
-                Texture::new((w, h), pixels, detail)
-            })
-            .flatten()
-        };
+        let mut taken = Some(Instant::now());
+        let mut loaded = windows.picture(index, size, detail);
         let failed = loaded.is_none();
-        if let Some(texture) = loaded {
-            if sender.send(Loaded::Picture(index, texture)).is_err() {
+        if !failed {
+            // From now on the kept one is older than what the card has shown.
+            saved[index] = None;
+        } else if before == NO_PICTURE && windows.can_capture(index) {
+            taken = None;
+            loaded = saved[index].clone();
+        }
+        let kept = failed && loaded.is_some();
+        if let Some(picture) = loaded {
+            let shot = Shot {
+                index,
+                taken,
+                picture,
+            };
+            if sender.send(Loaded::Picture(shot)).is_err() {
                 return;
             }
             wake(overlay);
         }
         pictures = queue.pictures();
         if failed {
-            pictures.failed[index] = true;
-            pictures.here[index] = before;
+            pictures.failed(index, before, kept);
         }
     }
 }
@@ -275,7 +313,7 @@ mod tests {
             order: Vec::new(),
             wanted: Vec::new(),
             here: vec![NO_PICTURE; count],
-            failed: vec![false; count],
+            best: vec![0; count],
             closed: false,
         };
         pictures.choose(0, true);
@@ -329,7 +367,137 @@ mod tests {
         assert_eq!(all.next(), Some(6));
         // The first card gave its detail away and has to be loaded again later.
         assert_eq!(all.here[0], COARSEST);
-        all.failed[6] = true;
+        // The loader notes what it loads before it asks the window.
+        all.here[6] = all.wanted[6];
+        all.failed(6, COARSEST, false);
         assert_eq!(all.next(), Some(7));
+    }
+
+    /// Windows that give pictures up to some detail, or none.
+    struct Fake {
+        gives: Vec<Option<Detail>>,
+        allows: bool,
+        asked: Mutex<Vec<(usize, Detail)>>,
+    }
+
+    impl Source for Fake {
+        fn picture(&self, index: usize, _: (u32, u32), detail: Detail) -> Option<Texture> {
+            self.asked.lock().unwrap().push((index, detail));
+            let gives = self.gives[index].is_some_and(|best| best <= detail);
+            gives.then(|| texture(2, detail))
+        }
+
+        fn can_capture(&self, _: usize) -> bool {
+            self.allows
+        }
+    }
+
+    fn texture(side: u32, detail: Detail) -> Texture {
+        let pixels = vec![0; (side * side) as usize];
+        Texture::new((side, side), &pixels, detail).unwrap()
+    }
+
+    #[derive(Debug, PartialEq)]
+    struct Outcome {
+        /// The cards that got a picture, each with whether it has a time.
+        came: Vec<(usize, bool)>,
+        asked: Vec<(usize, Detail)>,
+        /// What the loader believes is there.
+        here: Vec<Detail>,
+    }
+
+    /// Loads until nothing is left to do.
+    fn load(fake: Fake, saved: Vec<Option<Texture>>, pictures: Pictures) -> Outcome {
+        let queue = Queue {
+            pictures: Mutex::new(pictures),
+            changed: Condvar::new(),
+        };
+        let (sender, loaded) = mpsc::sync_channel(100);
+        thread::scope(|scope| {
+            scope.spawn(|| load_pictures(&fake, saved, &queue, &sender, 0));
+            let limit = Instant::now() + std::time::Duration::from_secs(5);
+            // Endless retries fill the channel, and then this gives up.
+            while queue.pictures().next().is_some() && Instant::now() < limit {
+                thread::yield_now();
+            }
+            thread::sleep(std::time::Duration::from_millis(20));
+            queue.pictures().closed = true;
+            queue.changed.notify_one();
+            let came = loaded.try_iter().filter_map(|loaded| match loaded {
+                Loaded::Picture(shot) => Some((shot.index, shot.taken.is_some())),
+                _ => None,
+            });
+            let came = came.collect();
+            drop(loaded);
+            let here = queue.pictures().here.clone();
+            let asked = fake.asked.lock().unwrap().clone();
+            Outcome { came, asked, here }
+        })
+    }
+
+    #[test]
+    fn a_kept_picture_fills_an_empty_card_once_and_has_no_time() {
+        let fake = |allows| Fake {
+            gives: vec![None],
+            allows,
+            asked: Mutex::default(),
+        };
+        let saved = || vec![Some(texture(2, COARSEST))];
+        let Outcome { came, asked, here } = load(fake(true), saved(), pictures(1));
+        assert_eq!(came, [(0, false)]);
+        assert_eq!(asked, [(0, 0)], "it was asked again");
+        assert_eq!(here, [COARSEST], "it counts as sharper than it is");
+
+        // The window blocks capture now.
+        let Outcome { came, asked, here } = load(fake(false), saved(), pictures(1));
+        assert_eq!(came, []);
+        assert_eq!((asked, here), (vec![(0, 0)], vec![NO_PICTURE]));
+    }
+
+    #[test]
+    fn a_card_keeps_its_coarse_picture_if_a_sharper_one_fails() {
+        let mut all = pictures(12);
+        all.choose(6, true);
+        // The windows give only the smallest pictures. All cards have one, and
+        // the first ones should get sharper.
+        all.here = vec![COARSEST; 12];
+        let wanted = all.wanted.iter().filter(|&&wanted| wanted < COARSEST);
+        let sharper = wanted.count();
+        assert!(sharper > 0);
+        let fake = Fake {
+            gives: vec![Some(COARSEST); 12],
+            allows: true,
+            asked: Mutex::default(),
+        };
+        let saved = vec![Some(texture(2, COARSEST)); 12];
+        let Outcome { came, asked, here } = load(fake, saved, all);
+        assert_eq!(came, [], "an older picture came");
+        assert_eq!(asked.len(), sharper, "it was asked again");
+        assert_eq!(here, [COARSEST; 12]);
+    }
+
+    #[test]
+    fn a_card_that_came_near_again_is_loaded_as_sharp_as_it_can_be() {
+        let mut all = pictures(1);
+        all.here[0] = 0;
+        all.failed(0, NO_PICTURE, true);
+        assert_eq!((all.next(), all.here[0]), (None, COARSEST));
+        // It was far away, so the renderer has dropped the picture.
+        all.here[0] = NO_PICTURE;
+        assert_eq!((all.next(), all.possible(0)), (Some(0), COARSEST));
+        all.failed(0, NO_PICTURE, false);
+        assert_eq!(all.next(), None);
+    }
+
+    #[test]
+    fn a_card_that_lost_its_picture_during_a_failed_load_gets_one_again() {
+        let mut all = pictures(40);
+        all.here[0] = 0;
+        // The user slides far away and back while a sharper picture loads.
+        all.choose(20, true);
+        assert_eq!(all.here[0], NO_PICTURE);
+        all.choose(0, true);
+        all.failed(0, COARSEST, false);
+        assert_eq!((all.next(), all.possible(0)), (Some(0), COARSEST));
     }
 }

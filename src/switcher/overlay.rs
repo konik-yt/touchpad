@@ -6,6 +6,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Gdi::{
     HMONITOR, MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint, MonitorFromRect,
 };
@@ -13,9 +14,10 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, Result, w};
 
 use super::Place;
+use super::backdrop::{Coming, Shown};
 use super::loader::{COARSEST, Loaded, Loader, NO_PICTURE, picture_size};
-use super::preview::Preview;
-use super::previews::{self, Shared};
+use super::preview::{Preview, Shot, Target};
+use super::previews::Previews;
 use super::render::{Renderer, Texture};
 use super::scene::{Card, Scene, card_size};
 use super::windows::{self as open, Window};
@@ -56,19 +58,19 @@ pub struct Switcher {
 
 impl Switcher {
     /// Starts the thread. It draws nothing yet.
-    pub fn spawn(previews: Shared) -> Self {
-        Self::spawn_at(display::test_point(), previews)
+    pub fn spawn() -> Self {
+        Self::spawn_at(display::test_point())
     }
 
     /// Like `spawn`, but always on the screen that has this point.
-    pub(super) fn spawn_at(point: Option<(i32, i32)>, previews: Shared) -> Self {
+    pub(super) fn spawn_at(point: Option<(i32, i32)>) -> Self {
         let (commands, received) = mpsc::channel();
         let (ready, window) = mpsc::channel();
         thread::spawn(
             move || match create_window(w!("TouchpadSwitcher"), Some(on_message)) {
                 Ok(window) => {
                     let _ = ready.send(window.0 as isize);
-                    Overlay::new(window, received, point, previews).run();
+                    Overlay::new(window, received, point).run();
                 }
                 Err(e) => eprintln!("The window switcher is not available: {e}"),
             },
@@ -146,15 +148,21 @@ pub fn create_window(name: PCWSTR, on_message: WNDPROC) -> Result<HWND> {
     }
 }
 
-extern "system" fn on_message(window: HWND, message: u32, a: WPARAM, b: LPARAM) -> LRESULT {
+/// Leaves every message to Windows.
+pub(super) extern "system" fn on_message(
+    window: HWND,
+    message: u32,
+    a: WPARAM,
+    b: LPARAM,
+) -> LRESULT {
     unsafe { DefWindowProcW(window, message, a, b) }
 }
 
 /// The screen that the overlay covers.
 #[derive(Clone, Copy)]
-pub struct Monitor {
-    pub area: RECT,
-    pub scale: f32,
+struct Monitor {
+    area: RECT,
+    scale: f32,
 }
 
 impl Monitor {
@@ -182,7 +190,7 @@ impl Monitor {
         })
     }
 
-    pub fn size(&self) -> (u32, u32) {
+    fn size(&self) -> (u32, u32) {
         let area = self.area;
         (
             (area.right - area.left).max(1) as u32,
@@ -237,8 +245,8 @@ fn find_windows(fixed: Option<(i32, i32)>) -> (Vec<Window>, Option<usize>) {
 }
 
 /// The open windows in the order of Alt+Tab, with the one in front first,
-/// whether there is one, and the screen to show them on. Both views use it.
-pub fn survey(fixed: Option<(i32, i32)>) -> Result<(Vec<Window>, bool, Monitor)> {
+/// whether there is one, and the screen to show them on.
+fn survey(fixed: Option<(i32, i32)>) -> Result<(Vec<Window>, bool, Monitor)> {
     let (mut windows, front) = find_windows(fixed);
     // The list is in order of use, but a window that stays on top of the others
     // can come before the one in front.
@@ -253,12 +261,15 @@ pub fn survey(fixed: Option<(i32, i32)>) -> Result<(Vec<Window>, bool, Monitor)>
 /// The picture of the window in front, taken when a finger landed.
 struct Early {
     window: isize,
+    /// Tells whether the handle belongs to another window by now.
+    owner: Option<(u32, u32)>,
     taken: Instant,
     picture: Receiver<Option<Texture>>,
 }
 
 impl Early {
     fn take(front: &Window, limit: (u32, u32)) -> Self {
+        let owner = open::owner(front.handle);
         let (sender, picture) = mpsc::channel();
         let window = front.clone();
         thread::spawn(move || {
@@ -267,9 +278,15 @@ impl Early {
         });
         Self {
             window: front.handle,
+            owner,
             taken: Instant::now(),
             picture,
         }
+    }
+
+    /// Whether it shows this window, which has this owner now.
+    fn shows(&self, window: isize, owner: Option<(u32, u32)>) -> bool {
+        self.window == window && owner.is_some() && self.owner == owner
     }
 }
 
@@ -282,8 +299,13 @@ struct Deck {
     scene: Scene,
     scale: f32,
     loader: Loader,
-    live: Option<Preview>,
-    has_live_frame: bool,
+    /// Follows the window of the chosen card.
+    live: Preview,
+    pictures: Pictures,
+    /// The size of the sharpest picture of each card.
+    sizes: Vec<(u32, u32)>,
+    /// What the blurred desktop shows, if there is one.
+    shown: Option<Shown>,
     /// The time of the last frame, or `None` if the deck stood still.
     last: Option<Instant>,
     /// Whether the finger is gone.
@@ -291,12 +313,101 @@ struct Deck {
     report: Report,
 }
 
+impl Deck {
+    /// Makes the chosen card the live one. It stands still if its window blocks
+    /// capture or is minimized, or once the deck closes.
+    fn aim(&self) {
+        let index = self.scene.chosen();
+        let target = self.windows.get(index).filter(|window| {
+            !self.closing
+                && !window.minimized
+                && !self.blocked.has(index)
+                && open::can_capture(window.handle)
+        });
+        self.live.aim(target.map(|window| Target {
+            index,
+            window: window.clone(),
+            limit: self.sizes[index],
+        }));
+    }
+
+    /// Puts a picture on its card, and asks for a frame that shows it.
+    fn place(&mut self, shot: Shot, renderer: &mut Renderer, previews: &mut Previews) {
+        let Shot {
+            index,
+            taken,
+            picture,
+        } = shot;
+        if !self.pictures.accept(index, taken, &self.blocked) {
+            return;
+        }
+        let window = &self.windows[index];
+        if !window.minimized && taken.is_some() {
+            previews.keep_open(window.handle, picture.small());
+        }
+        // The user may have moved far away from the card meanwhile.
+        let wanted = self.loader.wanted(index);
+        if wanted != NO_PICTURE {
+            renderer.set_picture(index, picture);
+            renderer.reduce_picture(index, wanted);
+            self.scene.picture_arrived(index);
+            self.last.get_or_insert_with(Instant::now);
+        }
+    }
+}
+
+/// When the picture on each card was taken. The live pictures and those of the
+/// loader come from different threads, so an older one can arrive last.
+struct Pictures(Vec<Option<Instant>>);
+
+impl Pictures {
+    fn new(count: usize) -> Self {
+        Self(vec![None; count])
+    }
+
+    /// Whether a picture may go on its card, which then has it.
+    fn accept(&mut self, index: usize, taken: Option<Instant>, blocked: &open::Blocked) -> bool {
+        let Some(last) = self.0.get_mut(index) else {
+            return false;
+        };
+        // No time at all counts as older than any.
+        if blocked.has(index) || *last > taken {
+            return false;
+        }
+        *last = taken;
+        true
+    }
+}
+
 /// What the app prints when a deck closes.
 struct Report {
     begun: Instant,
     first: Option<Duration>,
-    frames: u32,
-    slowest: Duration,
+    /// How long each frame took to draw.
+    frames: Vec<Duration>,
+}
+
+impl Report {
+    fn print(mut self) {
+        let ms = |time: Duration| time.as_secs_f64() * 1000.0;
+        self.frames.sort_unstable();
+        let at = |share: f64| {
+            let last = self.frames.len().saturating_sub(1) as f64;
+            ms(*self
+                .frames
+                .get((last * share) as usize)
+                .unwrap_or(&Duration::ZERO))
+        };
+        println!(
+            "Switcher closed. First frame after {:.1} ms, {} frames, median {:.2} ms, \
+             95% under {:.2} ms, slowest {:.2} ms.",
+            ms(self.first.unwrap_or_default()),
+            self.frames.len(),
+            at(0.5),
+            at(0.95),
+            at(1.0)
+        );
+    }
 }
 
 struct Overlay {
@@ -306,25 +417,23 @@ struct Overlay {
     fixed: Option<(i32, i32)>,
     renderer: Option<Renderer>,
     early: Option<Early>,
+    /// The picture of the desktop, taken when a finger landed.
+    behind: Option<Coming>,
     deck: Option<Deck>,
-    previews: Shared,
+    previews: Previews,
 }
 
 impl Overlay {
-    fn new(
-        window: HWND,
-        commands: Receiver<Command>,
-        fixed: Option<(i32, i32)>,
-        previews: Shared,
-    ) -> Self {
+    fn new(window: HWND, commands: Receiver<Command>, fixed: Option<(i32, i32)>) -> Self {
         Self {
             window,
             commands,
             fixed,
             renderer: None,
             early: None,
+            behind: None,
             deck: None,
-            previews,
+            previews: Previews::default(),
         }
     }
 
@@ -375,9 +484,8 @@ impl Overlay {
 
     fn on_window_message(&mut self, message: &MSG) {
         if message.message == WM_TIMER && message.wParam.0 == PREVIEW_TIMER {
-            let mut previews = previews::lock(&self.previews);
-            previews.prune(open::owner, open::can_capture);
-            if previews.is_empty() {
+            self.previews.prune(open::owner, open::can_capture);
+            if self.previews.is_empty() {
                 let _ = unsafe { KillTimer(Some(self.window), PREVIEW_TIMER) };
             }
             return;
@@ -385,6 +493,7 @@ impl Overlay {
         if message.message == WM_TIMER && message.wParam.0 == FREE_TIMER {
             if self.deck.is_none() {
                 self.early = None;
+                self.behind = None;
             }
             let _ = unsafe { KillTimer(Some(self.window), FREE_TIMER) };
             return;
@@ -412,6 +521,7 @@ impl Overlay {
                 if let Some(deck) = open {
                     let changed = deck.scene.drag(cards);
                     if changed {
+                        deck.aim();
                         let details = deck.loader.choose(deck.scene.chosen(), cards > 0.0);
                         if let Some(renderer) = &mut self.renderer {
                             for (index, detail) in details.into_iter().enumerate() {
@@ -429,6 +539,7 @@ impl Overlay {
             Command::End => {
                 if let Some(deck) = self.open_deck() {
                     deck.closing = true;
+                    deck.aim();
                     let chosen = deck.scene.chosen();
                     if chosen != 0 || !deck.from_front {
                         let window = deck.windows[chosen].handle;
@@ -445,6 +556,7 @@ impl Overlay {
             Command::Cancel => {
                 if let Some(deck) = self.open_deck() {
                     deck.closing = true;
+                    deck.aim();
                     deck.scene.cancel();
                 }
             }
@@ -456,7 +568,8 @@ impl Overlay {
         self.deck.as_mut().filter(|deck| !deck.closing)
     }
 
-    /// Takes the picture of the window in front, which is the slow part of `begin`.
+    /// Takes the pictures of the window in front and of the desktop, which are the
+    /// slow part of `begin`.
     fn prepare(&mut self) {
         if self.deck.is_some() {
             return;
@@ -467,6 +580,7 @@ impl Overlay {
             self.early = front
                 .filter(|front| !front.minimized)
                 .map(|front| Early::take(front, monitor.picture_size(front)));
+            self.behind = Some(Coming::take(monitor.area));
         }
         unsafe { SetTimer(Some(self.window), FREE_TIMER, FREE_MS, None) };
     }
@@ -477,15 +591,21 @@ impl Overlay {
         // screen while this one gets ready.
         if self.deck.is_some() {
             self.close();
+            // It must be gone before the desktop is pictured.
+            let _ = unsafe { DwmFlush() };
         }
         let early = self.early.take();
+        let behind = self.behind.take();
         let (windows, from_front, monitor) = survey(self.fixed)?;
         if windows.is_empty() {
             return Ok(());
         }
+        let behind = behind
+            .filter(|behind| behind.area == monitor.area && behind.taken.elapsed() < FRESH)
+            .unwrap_or_else(|| Coming::take(monitor.area));
         // Before any picture is shown, those of windows that block capture go.
-        previews::lock(&self.previews).prune(open::owner, open::can_capture);
-        let blocked = open::Blocked::new(&windows, open::can_capture);
+        self.previews.prune(open::owner, open::can_capture);
+        let mut blocked = open::Blocked::new(&windows, open::can_capture);
         let renderer = self
             .renderer
             .insert(Renderer::new(Some(self.window), monitor.size())?);
@@ -503,19 +623,41 @@ impl Overlay {
 
         // The first card takes the place of the real window, so it needs a
         // picture before anything appears.
+        let left = || PATIENCE.saturating_sub(begun.elapsed());
+        let mut pictures = Pictures::new(windows.len());
         let mut has_first = false;
-        if from_front && !windows[0].minimized {
+        if from_front && !windows[0].minimized && !blocked.has(0) {
+            let front = &windows[0];
             let early = early
-                .filter(|early| early.window == windows[0].handle && early.taken.elapsed() < FRESH)
-                // It may block capture since the picture was taken.
-                .filter(|early| open::can_capture(early.window))
-                .unwrap_or_else(|| Early::take(&windows[0], monitor.picture_size(&windows[0])));
-            if let Ok(Some(picture)) = early.picture.recv_timeout(PATIENCE) {
-                previews::keep(&self.previews, windows[0].handle, picture.small());
+                .filter(|early| {
+                    early.shows(front.handle, open::owner(front.handle))
+                        && early.taken.elapsed() < FRESH
+                })
+                .unwrap_or_else(|| Early::take(front, monitor.picture_size(front)));
+            let picture = early.picture.recv_timeout(left()).ok().flatten();
+            // While it waited, a window can have closed or started to block capture.
+            for index in blocked.newly(&windows, open::can_capture) {
+                self.previews.forget(windows[index].handle);
+            }
+            if let Some(picture) = picture
+                && early.shows(front.handle, open::owner(front.handle))
+                && pictures.accept(0, Some(early.taken), &blocked)
+            {
+                self.previews.keep_open(front.handle, picture.small());
                 renderer.set_picture(0, picture);
                 scene.picture_arrived(0);
                 has_first = true;
             }
+        }
+
+        // Once the deck is on the screen, a picture would have the deck in it. So
+        // one that is late is not used, and the desktop is only dark.
+        let behind = behind.backdrop.recv_timeout(left()).ok().flatten();
+        let mut shown = None;
+        if let Some(behind) = behind.filter(|behind| behind.shown.is_still_allowed()) {
+            shown = renderer
+                .set_backdrop(Some(behind.picture))
+                .then_some(behind.shown);
         }
 
         let area = monitor.area;
@@ -530,32 +672,24 @@ impl Overlay {
                 SWP_NOACTIVATE,
             )?;
         }
-        let sizes = windows.iter().map(|w| monitor.picture_size(w)).collect();
-        // Only a minimized window needs a kept picture. It is as coarse as the
-        // loader's smallest ones, so the loader leaves it as it is.
+        let sizes: Vec<_> = windows.iter().map(|w| monitor.picture_size(w)).collect();
+        // Only a minimized window can need a kept picture, if Windows has none of
+        // it. It is as coarse as the loader's smallest ones.
         let saved = windows
             .iter()
             .map(|window| {
                 let kept = window
                     .minimized
-                    .then(|| previews::of(&self.previews, window.handle));
+                    .then(|| self.previews.of_open(window.handle));
                 let kept = kept.flatten()?;
                 let size = (kept.width, kept.height);
                 Texture::new(size, &kept.pixels(), COARSEST)
             })
             .collect();
-        let live = (from_front && !windows[0].minimized && open::can_capture(windows[0].handle))
-            .then(|| {
-                Preview::start(
-                    windows[0].clone(),
-                    monitor.picture_size(&windows[0]),
-                    self.window.0 as isize,
-                )
-            });
         let loader = Loader::start(
             saved,
             &windows,
-            sizes,
+            sizes.clone(),
             has_first,
             size.0,
             monitor.scale,
@@ -563,24 +697,26 @@ impl Overlay {
         );
         // It wakes the thread while the deck stands still.
         unsafe { SetTimer(Some(self.window), PROTECT_TIMER, PROTECT_MS, None) };
-        self.deck = Some(Deck {
+        let deck = self.deck.insert(Deck {
+            live: Preview::start(self.window.0 as isize),
+            pictures,
+            sizes,
             windows,
             blocked,
             from_front,
             scene,
             scale: monitor.scale,
             loader,
-            live,
-            has_live_frame: false,
+            shown,
             last: Some(Instant::now()),
             closing: false,
             report: Report {
                 begun,
                 first: None,
-                frames: 0,
-                slowest: Duration::ZERO,
+                frames: Vec::new(),
             },
         });
+        deck.aim();
         Ok(())
     }
 
@@ -589,58 +725,33 @@ impl Overlay {
         let (Some(deck), Some(renderer)) = (&mut self.deck, &mut self.renderer) else {
             return;
         };
-        if deck.closing {
-            deck.live = None;
-        }
         // A window can start to block capture while the deck is open.
         for index in deck.blocked.newly(&deck.windows, open::can_capture) {
-            previews::lock(&self.previews).forget(deck.windows[index].handle);
+            self.previews.forget(deck.windows[index].handle);
             renderer.reduce_picture(index, NO_PICTURE);
-            if index == 0 {
-                deck.live = None;
-            }
+            deck.aim();
             deck.last.get_or_insert_with(Instant::now);
         }
-        let live = deck.live.as_ref().and_then(|live| {
-            let frame = live.frames.try_recv().ok()?;
-            live.next();
-            Some(frame)
-        });
+        if deck
+            .shown
+            .as_ref()
+            .is_some_and(|shown| !shown.is_still_allowed())
+        {
+            deck.shown = None;
+            renderer.set_backdrop(None);
+            deck.last.get_or_insert_with(Instant::now);
+        }
+        if let Some(shot) = deck.live.take() {
+            deck.place(shot, renderer, &mut self.previews);
+        }
         while let Ok(loaded) = deck.loader.loaded.try_recv() {
             match loaded {
-                // It was taken before its window blocked capture.
-                Loaded::Picture(index, _) if deck.blocked.has(index) => continue,
-                // A live picture is newer than the one that the loader took.
-                Loaded::Picture(0, _) if deck.has_live_frame => continue,
-                Loaded::Picture(index, picture) => {
-                    let window = &deck.windows[index];
-                    if !window.minimized {
-                        previews::keep(&self.previews, window.handle, picture.small());
-                    }
-                    // The user may have moved far away from the card meanwhile.
-                    let wanted = deck.loader.wanted(index);
-                    if wanted != NO_PICTURE {
-                        renderer.set_picture(index, picture);
-                        renderer.reduce_picture(index, wanted);
-                        deck.scene.picture_arrived(index);
-                    }
-                }
+                Loaded::Picture(shot) => deck.place(shot, renderer, &mut self.previews),
                 Loaded::Icon(index, icon) => renderer.set_icon(index, icon),
                 Loaded::Title(index, title) => renderer.set_title(index, title),
             }
             // What arrives does not move, so this frame has to be asked for.
             deck.last.get_or_insert_with(Instant::now);
-        }
-        if let Some(picture) = live {
-            deck.has_live_frame = true;
-            previews::keep(&self.previews, deck.windows[0].handle, picture.small());
-            let detail = deck.loader.wanted(0);
-            if detail != NO_PICTURE {
-                renderer.set_picture(0, picture);
-                renderer.reduce_picture(0, detail);
-                deck.scene.picture_arrived(0);
-                deck.last.get_or_insert_with(Instant::now);
-            }
         }
     }
 
@@ -665,8 +776,7 @@ impl Overlay {
         deck.last = deck.scene.is_moving().then_some(now);
 
         let report = &mut deck.report;
-        report.frames += 1;
-        report.slowest = report.slowest.max(now.elapsed());
+        report.frames.push(now.elapsed());
         if is_first {
             report.first = Some(report.begun.elapsed());
             let _ = unsafe { ShowWindow(self.window, SW_SHOWNOACTIVATE) };
@@ -680,16 +790,12 @@ impl Overlay {
         let _ = unsafe { KillTimer(Some(self.window), PROTECT_TIMER) };
         self.renderer = None;
         self.early = None;
-        if !previews::lock(&self.previews).is_empty() {
+        self.behind = None;
+        if !self.previews.is_empty() {
             unsafe { SetTimer(Some(self.window), PREVIEW_TIMER, 500, None) };
         }
         if let Some(Deck { report, .. }) = self.deck.take() {
-            println!(
-                "Switcher closed. First frame after {:.1} ms, {} frames, slowest {:.2} ms.",
-                report.first.unwrap_or_default().as_secs_f64() * 1000.0,
-                report.frames,
-                report.slowest.as_secs_f64() * 1000.0
-            );
+            report.print();
         }
     }
 }
@@ -733,6 +839,51 @@ mod tests {
         };
         assert_eq!(card.place, Some(place));
         assert_eq!(card.aspect, 1.6);
+    }
+
+    #[test]
+    fn an_early_picture_is_only_for_the_window_that_it_shows() {
+        let early = |owner| Early {
+            window: 1,
+            owner,
+            taken: Instant::now(),
+            picture: mpsc::channel().1,
+        };
+        let taken = early(Some((5, 6)));
+        assert!(taken.shows(1, Some((5, 6))));
+        assert!(!taken.shows(2, Some((5, 6))));
+        // Windows gave the handle to a window of another program or thread.
+        assert!(!taken.shows(1, Some((7, 6))));
+        assert!(!taken.shows(1, Some((5, 7))));
+        // It has closed, now or before the picture was taken.
+        assert!(!taken.shows(1, None));
+        assert!(!early(None).shows(1, None));
+    }
+
+    #[test]
+    fn the_newest_picture_stays_on_its_card() {
+        let windows = [window(0, 0, 9, 9), window(0, 0, 9, 9)];
+        let mut blocked = open::Blocked::new(&windows, |_| true);
+        let mut pictures = Pictures::new(2);
+        let now = Instant::now();
+        let early = Some(now);
+        let late = Some(now + Duration::from_millis(5));
+        // One from an earlier use fills an empty card, and any other replaces it.
+        assert!(pictures.accept(0, None, &blocked));
+        assert!(pictures.accept(0, late, &blocked));
+        // The loader began this one before the live one, and it arrives after it.
+        assert!(!pictures.accept(0, early, &blocked));
+        assert!(!pictures.accept(0, None, &blocked));
+        // It says nothing about the other card, which keeps its own.
+        assert!(pictures.accept(1, early, &blocked));
+        assert!(!pictures.accept(2, late, &blocked));
+
+        let mut protected = windows;
+        protected[0].handle = 7;
+        assert_eq!(blocked.newly(&protected, |window| window != 7), [0]);
+        let later = Some(now + Duration::from_millis(9));
+        assert!(!pictures.accept(0, later, &blocked));
+        assert!(pictures.accept(1, later, &blocked));
     }
 
     #[test]

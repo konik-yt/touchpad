@@ -4,6 +4,7 @@
 //! No Direct3D, DXGI, or GPU driver DLLs are loaded, keeping memory under a few
 //! megabytes even at high resolutions and freeing everything immediately on close.
 
+mod blurred;
 mod pool;
 mod screen;
 #[cfg(test)]
@@ -15,8 +16,11 @@ use windows::Win32::Foundation::HWND;
 use windows::core::Result;
 
 use super::previews::{self, Small};
+use super::scene::DIM;
 use super::{CardView, Frame, Picture};
 use crate::matrix::adjugate;
+use blurred::BLOCK;
+pub use blurred::Blurred;
 use screen::Screen;
 
 /// How far the shadow and the green halo reach, in pixels at 96 DPI.
@@ -80,6 +84,9 @@ const BAYER: [f32; 16] = [
 pub struct Renderer {
     screen: Screen,
     windows: Vec<Textures>,
+    /// What the desktop looks like behind the open deck. Without it, the desktop
+    /// is only dark.
+    backdrop: Option<Blurred>,
     /// How dark the last frame was, and the rows where it had more than the
     /// darkness. `None` if there is no last frame.
     last: Option<(f32, Range<u32>)>,
@@ -309,6 +316,7 @@ impl Renderer {
         Ok(Self {
             screen: Screen::new(window, size)?,
             windows: Vec::new(),
+            backdrop: None,
             last: None,
         })
     }
@@ -316,6 +324,17 @@ impl Renderer {
     /// Makes room for `count` windows, which have no pictures yet.
     pub fn make_room(&mut self, count: usize) {
         self.windows.resize_with(count, Textures::default);
+    }
+
+    /// Shows a blurred desktop from the next frame on, or the real one again. One
+    /// for a screen of another size is refused, because drawing it would read
+    /// beyond its points. Returns whether there is a blurred desktop now.
+    pub fn set_backdrop(&mut self, backdrop: Option<Blurred>) -> bool {
+        let size = self.screen.size();
+        self.backdrop = backdrop.filter(|blurred| blurred.fits(size));
+        // Every row changes.
+        self.last = None;
+        self.backdrop.is_some()
     }
 
     pub fn set_picture(&mut self, index: usize, picture: Texture) {
@@ -368,9 +387,12 @@ impl Renderer {
             }
             _ => 0..height,
         };
-        let windows = &self.windows;
+        let sources = Sources {
+            windows: &self.windows,
+            backdrop: self.backdrop.as_ref(),
+        };
         self.screen.draw(rows, &|pixels, y| {
-            render_rows(&prepared, windows, pixels, width as usize, y as usize);
+            render_rows(&prepared, &sources, pixels, width as usize, y as usize);
         })?;
         self.last = Some((frame.dim, busy));
         Ok(())
@@ -395,6 +417,12 @@ impl PreparedFrame {
             .fold((self.height, 0), |a, b| (a.0.min(b.0), a.1.max(b.1)));
         start as u32..end as u32
     }
+}
+
+/// The pictures that the drawing threads share.
+struct Sources<'a> {
+    windows: &'a [Textures],
+    backdrop: Option<&'a Blurred>,
 }
 
 /// Precomputed per-frame data shared read-only across all worker threads.
@@ -714,7 +742,7 @@ fn invert_3x3(m: [[f32; 3]; 3]) -> Option<[[f32; 3]; 3]> {
 /// Draws the rows from `top` on that fit into `pixels`.
 fn render_rows(
     frame: &PreparedFrame,
-    windows: &[Textures],
+    sources: &Sources,
     pixels: &mut [u32],
     width: usize,
     top: usize,
@@ -722,10 +750,10 @@ fn render_rows(
     #[cfg(target_arch = "x86_64")]
     if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
         // Safety: the processor has what the function needs.
-        unsafe { render_rows_avx2(frame, windows, pixels, width, top) };
+        unsafe { render_rows_avx2(frame, sources, pixels, width, top) };
         return;
     }
-    render_rows_on(frame, windows, pixels, width, top);
+    render_rows_on(frame, sources, pixels, width, top);
 }
 
 /// The same code, but the compiler may use the wider instructions.
@@ -733,18 +761,18 @@ fn render_rows(
 #[target_feature(enable = "avx2,fma")]
 fn render_rows_avx2(
     frame: &PreparedFrame,
-    windows: &[Textures],
+    sources: &Sources,
     pixels: &mut [u32],
     width: usize,
     top: usize,
 ) {
-    render_rows_on(frame, windows, pixels, width, top);
+    render_rows_on(frame, sources, pixels, width, top);
 }
 
 #[inline(always)]
 fn render_rows_on(
     frame: &PreparedFrame,
-    windows: &[Textures],
+    sources: &Sources,
     pixels: &mut [u32],
     width: usize,
     top: usize,
@@ -772,7 +800,12 @@ fn render_rows_on(
         }
 
         for part in Gaps::new(0..width, &hidden) {
-            render_backdrop(row, part, y, width, frame.height, frame.dim);
+            match sources.backdrop {
+                Some(blurred) if frame.dim > 0.0 => {
+                    render_blurred(row, part, y, width, frame.height, frame.dim, blurred);
+                }
+                _ => render_backdrop(row, part, y, width, frame.height, frame.dim),
+            }
         }
         for dot in &dots {
             if (dot.y0..dot.y1).contains(&y) {
@@ -782,12 +815,15 @@ fn render_rows_on(
             }
         }
         for (card, line, in_front) in &cards {
-            let window = windows.get(card.index);
+            let window = sources.windows.get(card.index);
             render_card(row, y, card, line, window, &hidden[*in_front..]);
         }
         for title in &frame.titles {
             if (title.y0..title.y1).contains(&y)
-                && let Some(texture) = windows.get(title.index).and_then(|w| w.title.as_ref())
+                && let Some(texture) = sources
+                    .windows
+                    .get(title.index)
+                    .and_then(|w| w.title.as_ref())
             {
                 render_title(row, y, title, texture);
             }
@@ -961,6 +997,50 @@ fn render_backdrop(
         }
         chunk.copy_from_slice(&result[..chunk.len()]);
         x += LANES;
+    }
+}
+
+/// Draws the blurred desktop with the darkness over it. The blur is there to the
+/// same degree as the darkness, and covers the real desktop once both are full.
+#[inline(always)]
+fn render_blurred(
+    row: &mut [u32],
+    part: Range<usize>,
+    y: usize,
+    width: usize,
+    height: usize,
+    dim: f32,
+    blurred: &Blurred,
+) {
+    let there = (dim / DIM).min(1.0);
+    let step = 2.0 / width as f32;
+    let my = (y as f32 + 0.5) * 2.0 / height as f32 - 1.0;
+    let base = 0.69 + 0.055 * my * my;
+    let (above, below, down) = blurred.around(y);
+    let point = |i: usize| {
+        let (above, below) = (above[i], below[i]);
+        [0, 1, 2].map(|c| above[c] + (below[c] - above[c]) * down)
+    };
+    let mut x = part.start / BLOCK * BLOCK;
+    while x < part.end {
+        let (left, right) = (point(x / BLOCK), point(x / BLOCK + 1));
+        let grain: [f32; BLOCK] = std::array::from_fn(|i| dither(x + i, y));
+        let mut result = [0u32; BLOCK];
+        for i in 0..BLOCK {
+            let mx = (x as f32 + i as f32 + 0.5) * step - 1.0;
+            let dark = (dim * (base + 0.055 * mx * mx)).min(1.0);
+            let light = (1.0 - dark) * there;
+            let across = (i as f32 + 0.5) / BLOCK as f32;
+            let a = byte(light + dark);
+            let [r, g, b] = [0, 1, 2].map(|c| {
+                let color = left[c] + (right[c] - left[c]) * across;
+                byte(color * light + BACKDROP[c] * dark + grain[i]).min(a)
+            });
+            result[i] = a << 24 | r << 16 | g << 8 | b;
+        }
+        let (start, end) = (x.max(part.start), (x + BLOCK).min(part.end));
+        row[start..end].copy_from_slice(&result[start - x..end - x]);
+        x += BLOCK;
     }
 }
 

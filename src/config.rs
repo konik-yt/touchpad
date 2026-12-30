@@ -23,7 +23,8 @@ pub struct Config {
     /// names into `apps`, so this is empty afterwards.
     disabled_apps: Vec<String>,
     pub level_bar: bool,
-    pub live_switcher: bool,
+    /// Old files chose between two window switchers here. Nothing reads it now.
+    live_switcher: bool,
     double_tap_corners: bool,
     pub corner_widths: [u8; 4],
     pub hold_tenths: [u8; 4],
@@ -564,6 +565,7 @@ pub fn without_numbers(product: &str) -> String {
 impl Config {
     fn parse(text: &str) -> Result<Self, String> {
         let mut config: Self = toml::from_str(text).map_err(|e| e.to_string())?;
+        config.live_switcher = false;
         config.turn_off_listed_apps();
         if config
             .corner_widths
@@ -799,7 +801,7 @@ impl Config {
             set(root, "disabled_apps", Array::new());
         }
         set(root, "level_bar", self.level_bar);
-        set(root, "live_switcher", self.live_switcher);
+        root.remove("live_switcher");
         root.remove("double_tap_corners");
         set(
             root,
@@ -1089,7 +1091,7 @@ mod tests {
                     apps: vec![program, App::new("game.exe".into(), None)],
                     disabled_apps: Vec::new(),
                     level_bar: false,
-                    live_switcher: true,
+                    live_switcher: false,
                     double_tap_corners: false,
                     corner_widths: [6, 12, 18, 30],
                     hold_tenths: [5, 15, 30, 50],
@@ -1446,6 +1448,23 @@ mod tests {
             TapAction::SeekBackward(10)
         );
         assert_eq!(parse(&config.write("").unwrap()), config);
+    }
+
+    #[test]
+    fn the_old_choice_of_a_window_switcher_is_ignored_and_dropped() {
+        let rest = "level_bar = false\n[top]\naction = 'windows'\nwidth_mm = 9.0\n\
+                    [[apps]]\nprogram = 'player.exe'\ngestures = false\n";
+        for old in ["true", "false"] {
+            let text = format!("# Mine\nlive_switcher = {old}\n{rest}");
+            let config = parse(&text);
+            assert_eq!(config, parse(rest));
+            assert_eq!(config.top.action, Action::Windows);
+            assert!(!config.level_bar && !config.apps[0].gestures);
+            let saved = config.write(&text).unwrap();
+            assert!(!saved.contains("live_switcher"), "{saved}");
+            assert_eq!(parse(&saved), config);
+        }
+        assert!(!DEFAULT_FILE.contains("live_switcher"));
     }
 
     fn parse(text: &str) -> Config {

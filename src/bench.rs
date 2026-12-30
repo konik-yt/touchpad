@@ -395,63 +395,10 @@ mod tests {
         }
     }
 
-    /// The private working set and private bytes of the processes that run
-    /// `program`, in MB, and how many there are.
-    fn memory_of(program: &std::path::Path) -> (usize, f64, f64) {
-        use windows::Win32::System::ProcessStatus::{
-            K32EnumProcesses, K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX2,
-        };
-        use windows::Win32::System::Threading::{
-            OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-            QueryFullProcessImageNameW,
-        };
-
-        use windows::core::Owned;
-
-        let name = program.to_string_lossy().to_lowercase();
-        let mut ids = [0u32; 4096];
-        let mut used = 0;
-        let bytes = size_of_val(&ids) as u32;
-        assert!(unsafe { K32EnumProcesses(ids.as_mut_ptr(), bytes, &mut used) }.as_bool());
-        let (mut count, mut working, mut private) = (0, 0, 0);
-        for &id in &ids[..used as usize / size_of::<u32>()] {
-            let Ok(process) =
-                (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, id) })
-            else {
-                continue;
-            };
-            let process = unsafe { Owned::new(process) };
-            let mut path = [0u16; 1024];
-            let mut length = path.len() as u32;
-            let text = windows::core::PWSTR(path.as_mut_ptr());
-            if unsafe {
-                QueryFullProcessImageNameW(*process, PROCESS_NAME_WIN32, text, &mut length)
-            }
-            .is_err()
-                || String::from_utf16_lossy(&path[..length as usize]).to_lowercase() != name
-            {
-                continue;
-            }
-            let size = size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32;
-            let mut c = PROCESS_MEMORY_COUNTERS_EX2 {
-                cb: size,
-                ..Default::default()
-            };
-            if unsafe { K32GetProcessMemoryInfo(*process, (&raw mut c).cast(), size) }.as_bool() {
-                count += 1;
-                working += c.PrivateWorkingSetSize;
-                private += c.PrivateUsage;
-            }
-        }
-        let mb = |b: usize| b as f64 / (1024.0 * 1024.0);
-        (count, mb(working), mb(private))
-    }
-
-    /// Runs through every state of the app in a single process. View 1 and the
-    /// idle app stay under 25 MB of private memory, and under 30 MB after View 2,
-    /// which runs in a process of its own. Build the app with
-    /// `cargo build --release` first, and set `TOUCHPAD_TEST_SCREEN` to keep the
-    /// switchers on one screen.
+    /// Runs through every state of the app in a single process, which stays under
+    /// 25 MB of private memory. Run it with
+    /// `cargo test --release memory_audit -- --ignored --nocapture`, and set
+    /// `TOUCHPAD_TEST_SCREEN` to keep the switcher on one screen.
     #[test]
     #[ignore = "measures memory across all app states"]
     fn memory_audit() {
@@ -546,45 +493,5 @@ mod tests {
             thread::sleep(Duration::from_millis(500));
             check(&format!("6.{cycle}. after switcher closed"));
         }
-
-        let view_2 = crate::live_switcher::program();
-        assert!(view_2.exists(), "build the app first: {}", view_2.display());
-        cfg.live_switcher = true;
-        for cycle in 1..=3 {
-            actions.prepare(&cfg, [Some(Edge::Top), None]);
-            thread::sleep(Duration::from_millis(80));
-            actions.begin(Edge::Top, 117.0, &cfg);
-            let (mut app, mut row) = ((0.0f64, 0.0f64), (0, 0.0f64, 0.0f64));
-            for step in 0..35 {
-                if step % 7 == 0 {
-                    actions.add(10.0, 0.0, Instant::now());
-                }
-                thread::sleep(Duration::from_millis(40));
-                let (pws, _, priv_b) = read();
-                app = (app.0.max(pws), app.1.max(priv_b));
-                let (count, pws, priv_b) = memory_of(&view_2);
-                row = (row.0.max(count), row.1.max(pws), row.2.max(priv_b));
-            }
-            println!(
-                "7.{cycle}. View 2 PEAK, app                     PrivWS={:6.2} MB  PrivBytes={:6.2} MB",
-                app.0, app.1
-            );
-            println!(
-                "7.{cycle}. View 2 PEAK, its process             PrivWS={:6.2} MB  PrivBytes={:6.2} MB",
-                row.1, row.2
-            );
-            assert_eq!(row.0, 1, "View 2 did not run in a process of its own");
-            actions.cancel();
-            thread::sleep(Duration::from_millis(500));
-            check(&format!("7.{cycle}. app after View 2 closed"));
-        }
-        // Its process ends 5 seconds after its last use.
-        thread::sleep(Duration::from_secs(6));
-        assert_eq!(memory_of(&view_2).0, 0, "the process of View 2 stayed");
-        let (pws, _, priv_b) = read();
-        println!(
-            "8. idle after View 2                          PrivWS={pws:6.2} MB  PrivBytes={priv_b:6.2} MB"
-        );
-        assert!(pws < 30.0 && priv_b < 30.0);
     }
 }

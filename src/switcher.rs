@@ -1,19 +1,20 @@
 //! Shows the open windows as a deck of cards during a slide, and switches to the
 //! chosen one.
 
+mod backdrop;
 mod demo;
 mod loader;
 mod overlay;
 mod preview;
-pub mod previews;
+mod previews;
 mod render;
 mod scene;
-pub mod title;
-pub mod windows;
+mod thumbnail;
+mod title;
+mod windows;
 
 pub use demo::{ARGUMENT, run as run_demo};
-pub use overlay::{Switcher, create_window, survey};
-pub use scene::cards_to_go;
+pub use overlay::{Switcher, create_window};
 pub use windows::file_icon;
 
 /// Pixels with the alpha multiplied in, 0xAARRGGBB, rows from top to bottom.
@@ -37,7 +38,7 @@ pub struct Place {
 /// draws it.
 #[derive(Debug, Clone, Default)]
 pub struct Frame {
-    /// How dark the desktop behind the deck is, from 0 to 1.
+    /// How dark the desktop behind the deck is, from 0 to 1. The blur follows it.
     pub dim: f32,
     /// The floor. It lies behind the cards.
     pub dots: Vec<DotView>,

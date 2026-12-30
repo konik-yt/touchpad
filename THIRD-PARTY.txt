@@ -102,7 +102,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 
 JoyShift by kodu511
 
-The window switcher of View 2 is adapted from this project.
+The previews in the window switcher build on a contribution by its author.
 
 MIT License
 

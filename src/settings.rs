@@ -568,7 +568,6 @@ impl State {
             }
             Id::Screen(screen) => view.config.brightness_screen = screen,
             Id::LevelBar => view.config.level_bar ^= true,
-            Id::LiveSwitcher => view.config.live_switcher ^= true,
             Id::Startup => view.config.start_with_windows ^= true,
             Id::Updates => view.config.check_for_updates ^= true,
             Id::Direction(reversed) => view.set(EdgeChange {

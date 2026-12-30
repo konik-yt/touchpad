@@ -1,8 +1,6 @@
 //! Small pictures of windows, kept in memory so that a minimized window can still
-//! show what was in it. Both views share them. A picture of a window that keeps
-//! its content from screen capture is never kept or shown.
-
-use std::sync::{Arc, Mutex, MutexGuard};
+//! show what was in it. A picture of a window that keeps its content from screen
+//! capture is never kept or shown.
 
 use super::windows as open;
 
@@ -76,25 +74,12 @@ struct Entry {
 }
 
 /// The kept pictures, the oldest first. Callers say who owns a window now and
-/// whether it can be captured, so the rules are the same in both views.
+/// whether it can be captured, so tests need no windows.
 #[derive(Default)]
 pub struct Previews(Vec<Entry>);
 
-pub type Shared = Arc<Mutex<Previews>>;
-
-/// Locks the pictures. A thread that stopped with the lock leaves them usable.
-pub fn lock(shared: &Shared) -> MutexGuard<'_, Previews> {
-    shared.lock().unwrap_or_else(|e| e.into_inner())
-}
-
 impl Previews {
-    pub fn keep(
-        &mut self,
-        window: isize,
-        owner: Option<(u32, u32)>,
-        capturable: bool,
-        picture: Small,
-    ) {
+    fn keep(&mut self, window: isize, owner: Option<(u32, u32)>, capturable: bool, picture: Small) {
         self.forget(window);
         let Some(owner) = owner.filter(|_| capturable) else {
             return;
@@ -112,7 +97,7 @@ impl Previews {
 
     /// The picture of a window. It is dropped if the window now blocks capture,
     /// or if the handle belongs to another window by now.
-    pub fn get(
+    fn get(
         &mut self,
         window: isize,
         owner: Option<(u32, u32)>,
@@ -124,13 +109,6 @@ impl Previews {
             return None;
         }
         Some(&self.0[index].picture)
-    }
-
-    /// Every picture, with its window and the owner of that.
-    pub fn all(&self) -> impl Iterator<Item = (isize, (u32, u32), &Small)> {
-        self.0
-            .iter()
-            .map(|entry| (entry.window, entry.owner, &entry.picture))
     }
 
     pub fn forget(&mut self, window: isize) {
@@ -148,28 +126,22 @@ impl Previews {
             .retain(|entry| owner(entry.window) == Some(entry.owner) && capturable(entry.window));
     }
 
-    pub fn clear(&mut self) {
-        self.0.clear();
-    }
-
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
-}
 
-/// Keeps a picture of a window that is open now.
-pub fn keep(shared: &Shared, window: isize, picture: Option<Small>) {
-    let Some(picture) = picture else {
-        return;
-    };
-    let (owner, capturable) = (open::owner(window), open::can_capture(window));
-    lock(shared).keep(window, owner, capturable, picture);
-}
+    /// Keeps a picture of a window that is open now.
+    pub fn keep_open(&mut self, window: isize, picture: Option<Small>) {
+        if let Some(picture) = picture {
+            let (owner, capturable) = (open::owner(window), open::can_capture(window));
+            self.keep(window, owner, capturable, picture);
+        }
+    }
 
-/// The kept picture of a window, if it may still be shown.
-pub fn of(shared: &Shared, window: isize) -> Option<Small> {
-    let (owner, capturable) = (open::owner(window), open::can_capture(window));
-    lock(shared).get(window, owner, capturable).cloned()
+    /// The kept picture of a window, if it may still be shown.
+    pub fn of_open(&mut self, window: isize) -> Option<&Small> {
+        self.get(window, open::owner(window), open::can_capture(window))
+    }
 }
 
 #[cfg(test)]

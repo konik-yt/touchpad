@@ -55,7 +55,8 @@ const RISE: f32 = 0.056;
 /// The deck moves the floor by this many dots for each card. It is a whole
 /// number, so the floor looks the same whenever a card is in the middle.
 const SCROLL: f64 = 2.0;
-const DIM: f32 = 0.86;
+/// How dark the desktop is behind the open deck.
+pub(super) const DIM: f32 = 0.86;
 
 const RIPPLES: usize = 8;
 const RIPPLE_LIFE: f32 = 0.75;
@@ -179,7 +180,7 @@ fn deck_y(overlay: (f32, f32)) -> f32 {
 
 /// How many cards the choice moves when the finger is this far from the chosen
 /// one. Zero until it is far enough, so a short slide goes to the next window.
-pub fn cards_to_go(away: f64) -> i64 {
+fn cards_to_go(away: f64) -> i64 {
     if away.abs() <= HOLD {
         return 0;
     }
