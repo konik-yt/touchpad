@@ -4,8 +4,10 @@
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
+use std::time::Instant;
 
 use super::overlay::wake;
+use super::preview::Shot;
 use super::render::Texture;
 use super::windows::{self as open, Window};
 use super::{Picture, title};
@@ -27,7 +29,7 @@ pub const COARSEST: Detail = 2;
 pub const NO_PICTURE: Detail = Detail::MAX;
 
 pub enum Loaded {
-    Picture(usize, Texture),
+    Picture(Shot),
     Icon(usize, Picture),
     Title(usize, Picture),
 }
@@ -224,14 +226,20 @@ fn load_pictures(
         // It counts from now on, so a change while it loads is not missed.
         let before = std::mem::replace(&mut pictures.here[index], detail);
         drop(pictures);
+        let taken = Instant::now();
         let loaded = open::picture(&windows[index], size, |w, h, pixels| {
             Texture::new((w, h), pixels, detail)
         })
         .flatten()
         .or_else(|| saved[index].clone());
         let failed = loaded.is_none();
-        if let Some(texture) = loaded {
-            if sender.send(Loaded::Picture(index, texture)).is_err() {
+        if let Some(picture) = loaded {
+            let shot = Shot {
+                index,
+                taken,
+                picture,
+            };
+            if sender.send(Loaded::Picture(shot)).is_err() {
                 return;
             }
             wake(overlay);

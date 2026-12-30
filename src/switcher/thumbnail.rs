@@ -14,8 +14,8 @@ use windows::Win32::Graphics::Dwm::{
     DwmUpdateThumbnailProperties,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DestroyWindow, HWND_BOTTOM, LWA_ALPHA, SWP_NOACTIVATE, SWP_SHOWWINDOW,
-    SetLayeredWindowAttributes, SetWindowPos,
+    DestroyWindow, HWND_BOTTOM, LWA_ALPHA, MSG, PM_NOREMOVE, PeekMessageW, SWP_NOACTIVATE,
+    SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetWindowPos,
 };
 use windows::core::w;
 
@@ -33,6 +33,8 @@ const MOST_SHRINK: f64 = 2.5;
 pub struct Thumbnail {
     own: HWND,
     id: isize,
+    /// The size of the visible frame of the window.
+    source: (u32, u32),
     /// The size of the thumbnail and of its pictures.
     drawn: (u32, u32),
     size: (u32, u32),
@@ -77,6 +79,7 @@ impl Thumbnail {
         let thumbnail = Self {
             own: own.0,
             id: id.0,
+            source,
             drawn,
             size,
             bitmap,
@@ -84,6 +87,11 @@ impl Thumbnail {
         // From here on, `drop` cleans up.
         std::mem::forget((own, id));
         Some(thumbnail)
+    }
+
+    /// Whether the window still has the size that it had at first.
+    pub fn fits(&self) -> bool {
+        source_size(self.id) == Some(self.source)
     }
 
     /// What is in the window now.
@@ -99,6 +107,12 @@ impl Thumbnail {
         };
         picture.copy(&self.bitmap, all)?;
         Some(picture)
+    }
+
+    /// Answers what other programs sent to all windows. A thread that keeps a
+    /// thumbnail and does not call this would make them wait.
+    pub fn answer(&self) {
+        let _ = unsafe { PeekMessageW(&mut MSG::default(), Some(self.own), 0, 0, PM_NOREMOVE) };
     }
 }
 

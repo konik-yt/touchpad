@@ -14,7 +14,7 @@ use windows::core::{PCWSTR, Result, w};
 
 use super::Place;
 use super::loader::{COARSEST, Loaded, Loader, NO_PICTURE, picture_size};
-use super::preview::Preview;
+use super::preview::{Preview, Shot, Target};
 use super::previews::Previews;
 use super::render::{Renderer, Texture};
 use super::scene::{Card, Scene, card_size};
@@ -288,13 +288,81 @@ struct Deck {
     scene: Scene,
     scale: f32,
     loader: Loader,
-    live: Option<Preview>,
-    has_live_frame: bool,
+    /// Follows the window of the chosen card.
+    live: Preview,
+    pictures: Pictures,
+    /// The size of the sharpest picture of each card.
+    sizes: Vec<(u32, u32)>,
     /// The time of the last frame, or `None` if the deck stood still.
     last: Option<Instant>,
     /// Whether the finger is gone.
     closing: bool,
     report: Report,
+}
+
+impl Deck {
+    /// Makes the chosen card the live one. It stands still if its window blocks
+    /// capture or is minimized, or once the deck closes.
+    fn aim(&self) {
+        let index = self.scene.chosen();
+        let target = self.windows.get(index).filter(|window| {
+            !self.closing
+                && !window.minimized
+                && !self.blocked.has(index)
+                && open::can_capture(window.handle)
+        });
+        self.live.aim(target.map(|window| Target {
+            index,
+            window: window.clone(),
+            limit: self.sizes[index],
+        }));
+    }
+
+    /// Puts a picture on its card, and asks for a frame that shows it.
+    fn place(&mut self, shot: Shot, renderer: &mut Renderer, previews: &mut Previews) {
+        let Shot {
+            index,
+            taken,
+            picture,
+        } = shot;
+        if !self.pictures.accept(index, taken, &self.blocked) {
+            return;
+        }
+        let window = &self.windows[index];
+        if !window.minimized {
+            previews.keep_open(window.handle, picture.small());
+        }
+        // The user may have moved far away from the card meanwhile.
+        let wanted = self.loader.wanted(index);
+        if wanted != NO_PICTURE {
+            renderer.set_picture(index, picture);
+            renderer.reduce_picture(index, wanted);
+            self.scene.picture_arrived(index);
+            self.last.get_or_insert_with(Instant::now);
+        }
+    }
+}
+
+/// When the picture on each card was taken. The live pictures and those of the
+/// loader come from different threads, so an older one can arrive last.
+struct Pictures(Vec<Option<Instant>>);
+
+impl Pictures {
+    fn new(count: usize) -> Self {
+        Self(vec![None; count])
+    }
+
+    /// Whether a picture may go on its card, which then has it.
+    fn accept(&mut self, index: usize, taken: Instant, blocked: &open::Blocked) -> bool {
+        let Some(last) = self.0.get_mut(index) else {
+            return false;
+        };
+        if blocked.has(index) || last.is_some_and(|last| last > taken) {
+            return false;
+        }
+        *last = Some(taken);
+        true
+    }
 }
 
 /// What the app prints when a deck closes.
@@ -435,6 +503,7 @@ impl Overlay {
                 if let Some(deck) = open {
                     let changed = deck.scene.drag(cards);
                     if changed {
+                        deck.aim();
                         let details = deck.loader.choose(deck.scene.chosen(), cards > 0.0);
                         if let Some(renderer) = &mut self.renderer {
                             for (index, detail) in details.into_iter().enumerate() {
@@ -452,6 +521,7 @@ impl Overlay {
             Command::End => {
                 if let Some(deck) = self.open_deck() {
                     deck.closing = true;
+                    deck.aim();
                     let chosen = deck.scene.chosen();
                     if chosen != 0 || !deck.from_front {
                         let window = deck.windows[chosen].handle;
@@ -468,6 +538,7 @@ impl Overlay {
             Command::Cancel => {
                 if let Some(deck) = self.open_deck() {
                     deck.closing = true;
+                    deck.aim();
                     deck.scene.cancel();
                 }
             }
@@ -553,7 +624,7 @@ impl Overlay {
                 SWP_NOACTIVATE,
             )?;
         }
-        let sizes = windows.iter().map(|w| monitor.picture_size(w)).collect();
+        let sizes: Vec<_> = windows.iter().map(|w| monitor.picture_size(w)).collect();
         // Only a minimized window can need a kept picture, if Windows has none of
         // it. It is as coarse as the loader's smallest ones.
         let saved = windows
@@ -567,18 +638,10 @@ impl Overlay {
                 Texture::new(size, &kept.pixels(), COARSEST)
             })
             .collect();
-        let live = (from_front && !windows[0].minimized && open::can_capture(windows[0].handle))
-            .then(|| {
-                Preview::start(
-                    windows[0].clone(),
-                    monitor.picture_size(&windows[0]),
-                    self.window.0 as isize,
-                )
-            });
         let loader = Loader::start(
             saved,
             &windows,
-            sizes,
+            sizes.clone(),
             has_first,
             size.0,
             monitor.scale,
@@ -586,15 +649,16 @@ impl Overlay {
         );
         // It wakes the thread while the deck stands still.
         unsafe { SetTimer(Some(self.window), PROTECT_TIMER, PROTECT_MS, None) };
-        self.deck = Some(Deck {
+        let deck = self.deck.insert(Deck {
+            live: Preview::start(self.window.0 as isize),
+            pictures: Pictures::new(windows.len()),
+            sizes,
             windows,
             blocked,
             from_front,
             scene,
             scale: monitor.scale,
             loader,
-            live,
-            has_live_frame: false,
             last: Some(Instant::now()),
             closing: false,
             report: Report {
@@ -603,6 +667,7 @@ impl Overlay {
                 frames: Vec::new(),
             },
         });
+        deck.aim();
         Ok(())
     }
 
@@ -611,59 +676,24 @@ impl Overlay {
         let (Some(deck), Some(renderer)) = (&mut self.deck, &mut self.renderer) else {
             return;
         };
-        if deck.closing {
-            deck.live = None;
-        }
         // A window can start to block capture while the deck is open.
         for index in deck.blocked.newly(&deck.windows, open::can_capture) {
             self.previews.forget(deck.windows[index].handle);
             renderer.reduce_picture(index, NO_PICTURE);
-            if index == 0 {
-                deck.live = None;
-            }
+            deck.aim();
             deck.last.get_or_insert_with(Instant::now);
         }
-        let live = deck.live.as_ref().and_then(|live| {
-            let frame = live.frames.try_recv().ok()?;
-            live.next();
-            Some(frame)
-        });
+        if let Some(shot) = deck.live.take() {
+            deck.place(shot, renderer, &mut self.previews);
+        }
         while let Ok(loaded) = deck.loader.loaded.try_recv() {
             match loaded {
-                // It was taken before its window blocked capture.
-                Loaded::Picture(index, _) if deck.blocked.has(index) => continue,
-                // A live picture is newer than the one that the loader took.
-                Loaded::Picture(0, _) if deck.has_live_frame => continue,
-                Loaded::Picture(index, picture) => {
-                    let window = &deck.windows[index];
-                    if !window.minimized {
-                        self.previews.keep_open(window.handle, picture.small());
-                    }
-                    // The user may have moved far away from the card meanwhile.
-                    let wanted = deck.loader.wanted(index);
-                    if wanted != NO_PICTURE {
-                        renderer.set_picture(index, picture);
-                        renderer.reduce_picture(index, wanted);
-                        deck.scene.picture_arrived(index);
-                    }
-                }
+                Loaded::Picture(shot) => deck.place(shot, renderer, &mut self.previews),
                 Loaded::Icon(index, icon) => renderer.set_icon(index, icon),
                 Loaded::Title(index, title) => renderer.set_title(index, title),
             }
             // What arrives does not move, so this frame has to be asked for.
             deck.last.get_or_insert_with(Instant::now);
-        }
-        if let Some(picture) = live {
-            deck.has_live_frame = true;
-            self.previews
-                .keep_open(deck.windows[0].handle, picture.small());
-            let detail = deck.loader.wanted(0);
-            if detail != NO_PICTURE {
-                renderer.set_picture(0, picture);
-                renderer.reduce_picture(0, detail);
-                deck.scene.picture_arrived(0);
-                deck.last.get_or_insert_with(Instant::now);
-            }
         }
     }
 
@@ -750,6 +780,28 @@ mod tests {
         };
         assert_eq!(card.place, Some(place));
         assert_eq!(card.aspect, 1.6);
+    }
+
+    #[test]
+    fn the_newest_picture_stays_on_its_card() {
+        let windows = [window(0, 0, 9, 9), window(0, 0, 9, 9)];
+        let mut blocked = open::Blocked::new(&windows, |_| true);
+        let mut pictures = Pictures::new(2);
+        let early = Instant::now();
+        let late = early + Duration::from_millis(5);
+        assert!(pictures.accept(0, late, &blocked));
+        // The loader began this one before the live one, and it arrives after it.
+        assert!(!pictures.accept(0, early, &blocked));
+        // It says nothing about the other card, which keeps its own.
+        assert!(pictures.accept(1, early, &blocked));
+        assert!(!pictures.accept(2, late, &blocked));
+
+        let mut protected = windows;
+        protected[0].handle = 7;
+        assert_eq!(blocked.newly(&protected, |window| window != 7), [0]);
+        let later = late + Duration::from_millis(5);
+        assert!(!pictures.accept(0, later, &blocked));
+        assert!(pictures.accept(1, later, &blocked));
     }
 
     #[test]
