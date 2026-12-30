@@ -1,6 +1,7 @@
 //! Shows the open windows as a deck of cards during a slide, and switches to the
 //! chosen one.
 
+mod backdrop;
 mod demo;
 mod loader;
 mod overlay;
@@ -37,7 +38,7 @@ pub struct Place {
 /// draws it.
 #[derive(Debug, Clone, Default)]
 pub struct Frame {
-    /// How dark the desktop behind the deck is, from 0 to 1.
+    /// How dark the desktop behind the deck is, from 0 to 1. The blur follows it.
     pub dim: f32,
     /// The floor. It lies behind the cards.
     pub dots: Vec<DotView>,

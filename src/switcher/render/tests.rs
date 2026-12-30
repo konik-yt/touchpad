@@ -259,6 +259,77 @@ fn nothing_of_the_last_frame_stays() {
     assert!(empty.pixels.iter().all(|&p| p == 0));
 }
 
+/// A frame with nothing but the desktop, `share` of the way to the open deck.
+fn desktop(share: f32) -> Frame {
+    Frame {
+        dim: DIM * share,
+        ..Default::default()
+    }
+}
+
+/// What the screen shows where the desktop has a color.
+fn over(pixel: u32, desktop: u32) -> u32 {
+    let [alpha, ..] = channels(pixel);
+    let channel = |shift: u32| {
+        let (top, below) = (pixel >> shift & 0xFF, desktop >> shift & 0xFF);
+        (top + (below * (255 - alpha as u32) + 127) / 255) << shift
+    };
+    0xFF00_0000 | channel(16) | channel(8) | channel(0)
+}
+
+#[test]
+fn the_blurred_desktop_comes_in_without_a_jump() {
+    const GREY: u32 = 0xFF_80_80_80;
+    let mut renderer = Renderer::new(None, SIZE).unwrap();
+    let small = Blurred::copy_size(SIZE);
+    let plain = flat(small.0, small.1, GREY);
+    let dark = draw(&mut renderer, &desktop(1.0));
+    renderer.set_backdrop(Blurred::new(small, &plain.pixels));
+
+    // The first and the last frame leave the real desktop as it is.
+    let first = draw(&mut renderer, &desktop(0.0));
+    assert!(first.pixels.iter().all(|&pixel| pixel == 0));
+    // The blur of a plain desktop looks like the desktop, so at any time only the
+    // darkness may change what is on the screen.
+    let mut last = [0x80; 3];
+    for step in 0..=20 {
+        let picture = draw(&mut renderer, &desktop(step as f32 / 20.0));
+        let [_, now @ ..] = channels(over(picture.at(100, 60), GREY));
+        for (last, now) in last.iter_mut().zip(now) {
+            assert!((0..=8).contains(&(*last + 1 - now)), "{last} to {now}");
+            *last = now;
+        }
+    }
+    let open = draw(&mut renderer, &desktop(1.0));
+    // Nothing of the sharp desktop shows through, and it is as dark as before.
+    assert!(open.pixels.iter().all(|&pixel| pixel >> 24 == 255));
+    for (x, y) in [(0, 0), (100, 60), (199, 119)] {
+        assert_close(open.at(x, y), over(dark.at(x, y), GREY), 2);
+    }
+
+    // Capture is blocked now, so the next frame has only the darkness.
+    renderer.set_backdrop(None);
+    assert!(draw(&mut renderer, &desktop(1.0)).pixels == dark.pixels);
+}
+
+#[test]
+fn the_blurred_desktop_is_drawn_only_beside_the_cards() {
+    let mut renderer = red();
+    let small = Blurred::copy_size(SIZE);
+    let left_half = |i: u32| if i % small.0 < small.0 / 2 { RED } else { 0 };
+    renderer.set_backdrop(Blurred::new(
+        small,
+        &picture(small.0, small.1, left_half).pixels,
+    ));
+    let mut frame = card(|_| ());
+    frame.dim = DIM;
+    let result = draw(&mut renderer, &frame);
+    assert_close(result.at(61, 60), RED, 1);
+    assert_close(result.at(139, 60), RED, 1);
+    let [left, right] = [2, 197].map(|x| channels(result.at(x, 60))[1]);
+    assert!(left > right + 40, "{left} {right}");
+}
+
 #[test]
 fn an_icon_fits_the_card() {
     assert_eq!(icon_size((48.0, 48.0), (400.0, 192.0)), (48.0, 48.0));
@@ -294,29 +365,38 @@ fn frame_time() {
     let frame = scene.frame();
     println!("{} dots, {} cards", frame.dots.len(), frame.cards.len());
     let mut pixels = vec![0u32; (w * h) as usize];
-    let mut best = |label: &str, frame: &Frame| {
+    let small = Blurred::copy_size((w, h));
+    let blurred = Blurred::new(small, &noise(small.0, small.1).pixels);
+    let mut best = |label: &str, frame: &Frame, backdrop: Option<&Blurred>| {
+        let sources = Sources {
+            windows: &renderer.windows,
+            backdrop,
+        };
         let prepared = PreparedFrame::new(frame, &renderer.windows, w, h, 1.5);
         let time = (0..15)
             .map(|_| {
                 let began = Instant::now();
-                render_rows(&prepared, &renderer.windows, &mut pixels, w as usize, 0);
+                render_rows(&prepared, &sources, &mut pixels, w as usize, 0);
                 began.elapsed().as_secs_f64() * 1000.0
             })
             .fold(f64::MAX, f64::min);
-        println!("{label:<12} {time:6.2} ms");
+        println!("{label:<13} {time:6.2} ms");
     };
-    best("all", &frame);
+    best("all", &frame, None);
+    best("all, blurred", &frame, blurred.as_ref());
     let empty = Frame {
         dim: frame.dim,
         ..Default::default()
     };
-    best("backdrop", &empty);
+    best("backdrop", &empty, None);
+    best("blurred", &empty, blurred.as_ref());
     best(
         "+ dots",
         &Frame {
             dots: frame.dots.clone(),
             ..empty.clone()
         },
+        None,
     );
     best(
         "+ cards",
@@ -324,6 +404,7 @@ fn frame_time() {
             cards: frame.cards.clone(),
             ..empty.clone()
         },
+        None,
     );
     for card in &frame.cards {
         let label = format!("+ card {}", card.index);
@@ -333,6 +414,7 @@ fn frame_time() {
                 cards: vec![*card],
                 ..empty.clone()
             },
+            None,
         );
     }
 }

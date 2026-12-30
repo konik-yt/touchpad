@@ -6,6 +6,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Gdi::{
     HMONITOR, MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint, MonitorFromRect,
 };
@@ -13,6 +14,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, Result, w};
 
 use super::Place;
+use super::backdrop::{Coming, Shown};
 use super::loader::{COARSEST, Loaded, Loader, NO_PICTURE, picture_size};
 use super::preview::{Preview, Shot, Target};
 use super::previews::Previews;
@@ -293,6 +295,8 @@ struct Deck {
     pictures: Pictures,
     /// The size of the sharpest picture of each card.
     sizes: Vec<(u32, u32)>,
+    /// What the blurred desktop shows, if there is one.
+    shown: Option<Shown>,
     /// The time of the last frame, or `None` if the deck stood still.
     last: Option<Instant>,
     /// Whether the finger is gone.
@@ -403,6 +407,8 @@ struct Overlay {
     fixed: Option<(i32, i32)>,
     renderer: Option<Renderer>,
     early: Option<Early>,
+    /// The picture of the desktop, taken when a finger landed.
+    behind: Option<Coming>,
     deck: Option<Deck>,
     previews: Previews,
 }
@@ -415,6 +421,7 @@ impl Overlay {
             fixed,
             renderer: None,
             early: None,
+            behind: None,
             deck: None,
             previews: Previews::default(),
         }
@@ -476,6 +483,7 @@ impl Overlay {
         if message.message == WM_TIMER && message.wParam.0 == FREE_TIMER {
             if self.deck.is_none() {
                 self.early = None;
+                self.behind = None;
             }
             let _ = unsafe { KillTimer(Some(self.window), FREE_TIMER) };
             return;
@@ -550,7 +558,8 @@ impl Overlay {
         self.deck.as_mut().filter(|deck| !deck.closing)
     }
 
-    /// Takes the picture of the window in front, which is the slow part of `begin`.
+    /// Takes the pictures of the window in front and of the desktop, which are the
+    /// slow part of `begin`.
     fn prepare(&mut self) {
         if self.deck.is_some() {
             return;
@@ -561,6 +570,7 @@ impl Overlay {
             self.early = front
                 .filter(|front| !front.minimized)
                 .map(|front| Early::take(front, monitor.picture_size(front)));
+            self.behind = Some(Coming::take(monitor.area));
         }
         unsafe { SetTimer(Some(self.window), FREE_TIMER, FREE_MS, None) };
     }
@@ -571,12 +581,18 @@ impl Overlay {
         // screen while this one gets ready.
         if self.deck.is_some() {
             self.close();
+            // It must be gone before the desktop is pictured.
+            let _ = unsafe { DwmFlush() };
         }
         let early = self.early.take();
+        let behind = self.behind.take();
         let (windows, from_front, monitor) = survey(self.fixed)?;
         if windows.is_empty() {
             return Ok(());
         }
+        let behind = behind
+            .filter(|behind| behind.area == monitor.area && behind.taken.elapsed() < FRESH)
+            .unwrap_or_else(|| Coming::take(monitor.area));
         // Before any picture is shown, those of windows that block capture go.
         self.previews.prune(open::owner, open::can_capture);
         let blocked = open::Blocked::new(&windows, open::can_capture);
@@ -610,6 +626,16 @@ impl Overlay {
                 scene.picture_arrived(0);
                 has_first = true;
             }
+        }
+
+        // Once the deck is on the screen, a picture would have the deck in it. So
+        // one that is late is not used, and the desktop is only dark.
+        let patience = PATIENCE.saturating_sub(begun.elapsed());
+        let behind = behind.backdrop.recv_timeout(patience).ok().flatten();
+        let mut shown = None;
+        if let Some(behind) = behind.filter(|behind| behind.shown.is_still_allowed()) {
+            renderer.set_backdrop(Some(behind.picture));
+            shown = Some(behind.shown);
         }
 
         let area = monitor.area;
@@ -659,6 +685,7 @@ impl Overlay {
             scene,
             scale: monitor.scale,
             loader,
+            shown,
             last: Some(Instant::now()),
             closing: false,
             report: Report {
@@ -681,6 +708,15 @@ impl Overlay {
             self.previews.forget(deck.windows[index].handle);
             renderer.reduce_picture(index, NO_PICTURE);
             deck.aim();
+            deck.last.get_or_insert_with(Instant::now);
+        }
+        if deck
+            .shown
+            .as_ref()
+            .is_some_and(|shown| !shown.is_still_allowed())
+        {
+            deck.shown = None;
+            renderer.set_backdrop(None);
             deck.last.get_or_insert_with(Instant::now);
         }
         if let Some(shot) = deck.live.take() {
@@ -732,6 +768,7 @@ impl Overlay {
         let _ = unsafe { KillTimer(Some(self.window), PROTECT_TIMER) };
         self.renderer = None;
         self.early = None;
+        self.behind = None;
         if !self.previews.is_empty() {
             unsafe { SetTimer(Some(self.window), PREVIEW_TIMER, 500, None) };
         }
