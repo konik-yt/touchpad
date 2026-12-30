@@ -102,8 +102,8 @@ impl Pictures {
     fn failed(&mut self, index: usize, before: Detail, kept: bool) {
         let has = if kept { COARSEST } else { before };
         self.best[index] = has;
-        // It may have to be smaller since the window was asked.
-        self.here[index] = has.max(self.wanted[index]);
+        // It may have been made smaller or dropped since the window was asked.
+        self.here[index] = self.here[index].max(has);
     }
 }
 
@@ -367,6 +367,8 @@ mod tests {
         assert_eq!(all.next(), Some(6));
         // The first card gave its detail away and has to be loaded again later.
         assert_eq!(all.here[0], COARSEST);
+        // The loader notes what it loads before it asks the window.
+        all.here[6] = all.wanted[6];
         all.failed(6, COARSEST, false);
         assert_eq!(all.next(), Some(7));
     }
@@ -485,5 +487,17 @@ mod tests {
         assert_eq!((all.next(), all.possible(0)), (Some(0), COARSEST));
         all.failed(0, NO_PICTURE, false);
         assert_eq!(all.next(), None);
+    }
+
+    #[test]
+    fn a_card_that_lost_its_picture_during_a_failed_load_gets_one_again() {
+        let mut all = pictures(40);
+        all.here[0] = 0;
+        // The user slides far away and back while a sharper picture loads.
+        all.choose(20, true);
+        assert_eq!(all.here[0], NO_PICTURE);
+        all.choose(0, true);
+        all.failed(0, COARSEST, false);
+        assert_eq!((all.next(), all.possible(0)), (Some(0), COARSEST));
     }
 }
