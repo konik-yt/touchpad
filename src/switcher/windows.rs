@@ -498,12 +498,28 @@ fn crop(window: RECT, visible: RECT) -> Option<RECT> {
     (part.left < part.right && part.top < part.bottom).then_some(part)
 }
 
-/// Whether a window lets its content be captured. False for a window that is
-/// gone.
-pub fn can_capture(window: isize) -> bool {
+/// Whether a window lets its content be captured.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Capture {
+    Allowed,
+    Blocked,
+    /// Windows does not say. The window is gone, or is inside another one.
+    Unreadable,
+}
+
+pub fn capture(window: isize) -> Capture {
     let mut protection = 0;
-    let found = unsafe { GetWindowDisplayAffinity(HWND(window as _), &mut protection) };
-    found.is_ok() && protection == WDA_NONE.0
+    match unsafe { GetWindowDisplayAffinity(HWND(window as _), &mut protection) } {
+        Ok(()) if protection == WDA_NONE.0 => Capture::Allowed,
+        Ok(()) => Capture::Blocked,
+        Err(_) => Capture::Unreadable,
+    }
+}
+
+/// Whether a window surely lets its content be captured. False for a window that
+/// is gone.
+pub fn can_capture(window: isize) -> bool {
+    capture(window) == Capture::Allowed
 }
 
 /// Which windows of the open deck block capture, by their place in its list.
@@ -813,6 +829,7 @@ mod tests {
             unsafe { DestroyWindow(window) }.unwrap();
             return;
         }
+        assert_eq!(capture(handle), Capture::Blocked);
         assert!(!can_capture(handle));
         unsafe { SetWindowDisplayAffinity(window, WDA_MONITOR) }.unwrap();
         assert!(!can_capture(handle));
@@ -820,6 +837,7 @@ mod tests {
         assert!(can_capture(handle));
         assert!(owner(handle).is_some());
         unsafe { DestroyWindow(window) }.unwrap();
+        assert_eq!(capture(handle), Capture::Unreadable);
         assert!(!can_capture(handle));
         assert_eq!(owner(handle), None);
     }

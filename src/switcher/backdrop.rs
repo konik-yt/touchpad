@@ -2,7 +2,8 @@
 //! when it may no longer be shown.
 //!
 //! Windows leaves a window that blocks capture out of such a picture. One that
-//! starts to block it later can still be in it, so the picture then goes.
+//! starts to block it later can still be in it, so the picture then goes. So it
+//! does if Windows does not say whether an open window blocks it.
 
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
@@ -16,11 +17,13 @@ use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowRect, IsIcon
 use windows::core::BOOL;
 
 use super::render::Blurred;
-use super::windows::{self as open, Dib};
+use super::windows::{self as open, Capture, Dib};
 use crate::foreground::is_shown;
 
-/// A window, and the process and thread that own it.
-type Seen = (isize, (u32, u32));
+/// The process and the thread that own a window.
+type Owner = (u32, u32);
+/// A window and its owner.
+type Seen = (isize, Owner);
 
 pub struct Backdrop {
     pub picture: Blurred,
@@ -54,7 +57,7 @@ impl Backdrop {
     fn take(area: RECT) -> Option<Self> {
         let before = on_screen(area);
         let copy = copy(area)?;
-        let shown = Shown::new(before, on_screen(area), open::can_capture)?;
+        let shown = Shown::new(before, on_screen(area), open::capture, open::owner)?;
         let picture = Blurred::new(copy.size, copy.pixels())?;
         Some(Self { picture, shown })
     }
@@ -62,47 +65,53 @@ impl Backdrop {
 
 impl Shown {
     /// From the windows on the screen before and after the picture was taken, each
-    /// with whether it blocked capture then. `None` if one of them started to
-    /// block it meanwhile.
+    /// with what it said about capture then. `None` if one of them started to
+    /// block it meanwhile, or is open and does not say.
     fn new(
-        before: Vec<(Seen, bool)>,
-        after: Vec<(Seen, bool)>,
-        can_capture: impl Fn(isize) -> bool,
+        before: Vec<(Seen, Capture)>,
+        after: Vec<(Seen, Capture)>,
+        capture: impl Fn(isize) -> Capture,
+        owner: impl Fn(isize) -> Option<Owner>,
     ) -> Option<Self> {
-        let blocked = |list: &[(Seen, bool)], seen: &Seen| list.contains(&(*seen, true));
-        if after
-            .iter()
-            .any(|(seen, blocks)| *blocks && !blocked(&before, seen))
-        {
-            return None;
+        let blocked_before = |seen: &Seen| before.contains(&(*seen, Capture::Blocked));
+        let mut shown = Vec::new();
+        for (seen, said) in before.iter().chain(&after) {
+            match said {
+                Capture::Allowed => shown.push(*seen),
+                // Only one that blocked it all the time is surely not in there.
+                Capture::Blocked if blocked_before(seen) => {}
+                Capture::Blocked => return None,
+                Capture::Unreadable if is_open(*seen, &owner) => return None,
+                // It closed while it was asked.
+                Capture::Unreadable => {}
+            }
         }
-        let mut seen: Vec<Seen> = [before, after]
-            .concat()
-            .into_iter()
-            .filter(|(_, blocks)| !blocks)
-            .map(|(seen, _)| seen)
-            .collect();
-        seen.sort_unstable();
-        seen.dedup();
-        let shown = Self(seen);
-        shown.is_allowed(can_capture, open::owner).then_some(shown)
+        shown.sort_unstable();
+        shown.dedup();
+        let shown = Self(shown);
+        shown.is_allowed(capture, owner).then_some(shown)
     }
 
-    /// Whether no window in the picture blocks capture now. One that has closed
-    /// changes nothing.
+    /// Whether every window in the picture surely allows capture now. One that
+    /// has closed changes nothing.
     fn is_allowed(
         &self,
-        can_capture: impl Fn(isize) -> bool,
-        owner: impl Fn(isize) -> Option<(u32, u32)>,
+        capture: impl Fn(isize) -> Capture,
+        owner: impl Fn(isize) -> Option<Owner>,
     ) -> bool {
         self.0
             .iter()
-            .all(|&(window, of)| can_capture(window) || owner(window) != Some(of))
+            .all(|&seen| capture(seen.0) == Capture::Allowed || !is_open(seen, &owner))
     }
 
     pub fn is_still_allowed(&self) -> bool {
-        self.is_allowed(open::can_capture, open::owner)
+        self.is_allowed(open::capture, open::owner)
     }
+}
+
+/// Whether a window is still there, and not another one with its handle.
+fn is_open((window, of): Seen, owner: impl Fn(isize) -> Option<Owner>) -> bool {
+    owner(window) == Some(of)
 }
 
 /// A small copy of the screen, for the blur. It takes single pixels instead of
@@ -125,16 +134,16 @@ fn copy(area: RECT) -> Option<Dib> {
     }
 }
 
-/// The windows on a screen, also those that Alt+Tab leaves out, and whether each
-/// blocks capture.
-fn on_screen(area: RECT) -> Vec<(Seen, bool)> {
+/// The windows on a screen, also those that Alt+Tab leaves out, and what each says
+/// about capture.
+fn on_screen(area: RECT) -> Vec<(Seen, Capture)> {
     let mut found = (area, Vec::new());
     let _ = unsafe { EnumWindows(Some(collect), LPARAM(&raw mut found as isize)) };
     found.1
 }
 
 unsafe extern "system" fn collect(window: HWND, found: LPARAM) -> BOOL {
-    let (area, list) = unsafe { &mut *(found.0 as *mut (RECT, Vec<(Seen, bool)>)) };
+    let (area, list) = unsafe { &mut *(found.0 as *mut (RECT, Vec<(Seen, Capture)>)) };
     let mut frame = RECT::default();
     let handle = window.0 as isize;
     if is_shown(window)
@@ -143,7 +152,7 @@ unsafe extern "system" fn collect(window: HWND, found: LPARAM) -> BOOL {
         && overlap(frame, *area)
         && let Some(owner) = open::owner(handle)
     {
-        list.push(((handle, owner), !open::can_capture(handle)));
+        list.push(((handle, owner), open::capture(handle)));
     }
     true.into()
 }
@@ -155,47 +164,86 @@ fn overlap(a: RECT, b: RECT) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use Capture::{Allowed, Blocked, Unreadable};
 
-    const OWNER: (u32, u32) = (1, 2);
+    const OWNER: Owner = (1, 2);
 
-    fn windows(list: &[(isize, bool)]) -> Vec<(Seen, bool)> {
+    fn windows(list: &[(isize, Capture)]) -> Vec<(Seen, Capture)> {
         list.iter()
-            .map(|&(window, blocks)| ((window, OWNER), blocks))
+            .map(|&(window, said)| ((window, OWNER), said))
             .collect()
     }
 
+    /// Every window but one allows capture.
+    fn all_but(other: isize, says: Capture) -> impl Fn(isize) -> Capture {
+        move |window| if window == other { says } else { Allowed }
+    }
+
+    /// Every window but one is open.
+    fn closed(gone: isize) -> impl Fn(isize) -> Option<Owner> {
+        move |window| (window != gone).then_some(OWNER)
+    }
+
+    const ALL_OPEN: fn(isize) -> Option<Owner> = |_| Some(OWNER);
+
     #[test]
     fn the_picture_goes_once_a_window_in_it_blocks_capture() {
-        let list = windows(&[(1, false), (2, true), (3, false)]);
+        let list = windows(&[(1, Allowed), (2, Blocked), (3, Allowed)]);
         // The second blocked capture all the time, so it is not in the picture.
-        let shown = Shown::new(list.clone(), list, |window| window != 2).unwrap();
-        let owner = |_| Some(OWNER);
-        assert!(shown.is_allowed(|window| window != 2, owner));
-        assert!(!shown.is_allowed(|window| window != 3, owner));
-        // A closed window cannot be asked, and neither can one whose handle
-        // belongs to another now.
-        assert!(shown.is_allowed(
-            |window| window != 3,
-            |window| { (window != 3).then_some(OWNER) }
-        ));
-        assert!(shown.is_allowed(|window| window != 3, |_| Some((8, 9))));
+        let shown = Shown::new(list.clone(), list, all_but(2, Blocked), ALL_OPEN).unwrap();
+        assert!(shown.is_allowed(all_but(2, Blocked), ALL_OPEN));
+        for says in [Blocked, Unreadable] {
+            assert!(!shown.is_allowed(all_but(3, says), ALL_OPEN));
+            // A closed window cannot be asked, and neither can one whose handle
+            // belongs to another now.
+            assert!(shown.is_allowed(all_but(3, says), closed(3)));
+            assert!(shown.is_allowed(all_but(3, says), |_| Some((8, 9))));
+        }
     }
 
     #[test]
     fn no_picture_is_used_if_a_window_blocked_capture_while_it_was_taken() {
-        let before = windows(&[(1, false), (2, false)]);
-        let after = windows(&[(1, false), (2, true)]);
-        assert!(Shown::new(before.clone(), after, |_| true).is_none());
+        let allow = |_| Allowed;
+        let before = windows(&[(1, Allowed), (2, Allowed)]);
+        let after = windows(&[(1, Allowed), (2, Blocked)]);
+        assert!(Shown::new(before.clone(), after, allow, ALL_OPEN).is_none());
         // It is new, so it may have been open to capture for a moment.
-        let after = windows(&[(1, false), (2, false), (3, true)]);
-        assert!(Shown::new(before.clone(), after, |_| true).is_none());
+        let after = windows(&[(1, Allowed), (2, Allowed), (3, Blocked)]);
+        assert!(Shown::new(before.clone(), after, allow, ALL_OPEN).is_none());
+        // It started right after the last look.
+        for says in [Blocked, Unreadable] {
+            let new = |owner: &dyn Fn(isize) -> Option<Owner>| {
+                Shown::new(before.clone(), before.clone(), all_but(2, says), owner)
+            };
+            assert!(new(&ALL_OPEN).is_none());
+            assert!(new(&closed(2)).is_some());
+        }
         // One that has left the screen again, or has just come, counts as well.
-        let after = windows(&[(2, false), (4, false)]);
-        let shown = Shown::new(before, after, |_| true).unwrap();
+        let after = windows(&[(2, Allowed), (4, Allowed)]);
+        let shown = Shown::new(before, after, allow, ALL_OPEN).unwrap();
         assert_eq!(
             shown.0.iter().map(|seen| seen.0).collect::<Vec<_>>(),
             [1, 2, 4]
         );
+    }
+
+    #[test]
+    fn no_picture_is_used_if_an_open_window_does_not_say_whether_it_blocks_capture() {
+        let allow = |_| Allowed;
+        let known = windows(&[(1, Allowed)]);
+        let unknown = windows(&[(1, Allowed), (2, Unreadable)]);
+        for (before, after) in [
+            (unknown.clone(), unknown.clone()),
+            (unknown.clone(), known.clone()),
+            (known, unknown),
+        ] {
+            let new = |owner: &dyn Fn(isize) -> Option<Owner>| {
+                Shown::new(before.clone(), after.clone(), allow, owner)
+            };
+            assert!(new(&ALL_OPEN).is_none());
+            // It closed meanwhile, so there is nothing to protect.
+            assert!(new(&closed(2)).is_some());
+        }
     }
 
     #[test]
