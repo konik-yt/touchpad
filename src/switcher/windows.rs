@@ -42,6 +42,7 @@ use crate::display;
 use crate::foreground::{self, Program, dwm_attribute, ex_style, is_shown};
 
 use super::Picture;
+use super::thumbnail::Thumbnail;
 
 /// Stops the walk through the owners of a window if they ever form a circle.
 const MAX_CHAIN: usize = 64;
@@ -86,83 +87,69 @@ pub fn in_front(windows: &[Window]) -> Option<usize> {
 
 /// Calls `make` with the size and the pixels of a picture of the visible frame,
 /// made smaller to fit into `limit` if needed. The alpha has no meaning. `None`
-/// if the window is minimized, hangs, protects its content or is empty.
+/// if the window protects its content or is empty, or if it is minimized and
+/// Windows did not keep what was in it.
 pub fn picture<T>(
     window: &Window,
     limit: (u32, u32),
     make: impl FnOnce(u32, u32, &[u32]) -> T,
 ) -> Option<T> {
     let hwnd = window.hwnd();
-    // PrintWindow would wait for a window that hangs, so it has to answer first.
-    if unsafe { IsIconic(hwnd) }.as_bool() || ask(hwnd, WM_NULL, 0, 200).is_none() {
-        return None;
-    }
     if !can_capture(window.handle) {
         return None;
     }
+    let minimized = unsafe { IsIconic(hwnd) }.as_bool();
+    let picture = Thumbnail::new(hwnd, limit)
+        .and_then(|thumbnail| thumbnail.picture())
+        .filter(|picture| has_content(picture.pixels(), minimized))
+        .or_else(|| (!minimized).then(|| copy(hwnd, limit)).flatten())?;
+    // It may have started to block capture meanwhile.
+    can_capture(window.handle).then(|| {
+        let (width, height) = picture.size;
+        make(width, height, picture.pixels())
+    })
+}
 
+/// Whether a picture shows anything. A window that gives nothing is black. A
+/// minimized window that Windows kept nothing of can also be plain white.
+pub fn has_content(pixels: &[u32], minimized: bool) -> bool {
+    let color = |pixel: u32| pixel & !OPAQUE;
+    let empty = pixels.first().map_or(0, |&first| color(first));
+    pixels
+        .iter()
+        .any(|&pixel| color(pixel) != if minimized { empty } else { 0 })
+}
+
+/// A copy of the window itself, which the program may have to help with. This is
+/// for when there is no thumbnail.
+fn copy(hwnd: HWND, limit: (u32, u32)) -> Option<Dib> {
+    // PrintWindow would wait for a window that hangs, so it has to answer first.
+    ask(hwnd, WM_NULL, 0, 200)?;
     // The window may have moved since it was listed, so its frame is read again.
     let mut rect = RECT::default();
     unsafe { GetWindowRect(hwnd, &mut rect) }.ok()?;
     let crop = crop(rect, visible_frame(hwnd))?;
-    let width = (rect.right - rect.left) as u32;
-    let height = (rect.bottom - rect.top) as u32;
-    let crop_w = (crop.right - crop.left) as u32;
-    let crop_h = (crop.bottom - crop.top) as u32;
-    let (out_w, out_h) = fit((crop_w, crop_h), limit);
+    let size = |rect: RECT| {
+        let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);
+        (width as u32, height as u32)
+    };
+    let (width, height) = size(rect);
+    // The bitmap in GDI memory keeps a large window out of this process's memory.
+    let whole = Ddb::new(width, height)?;
+    if !print_window(hwnd, &whole) {
+        return None;
+    }
+    let (width, height) = fit(size(crop), limit);
+    let picture = Dib::new(width, height)?;
+    picture.copy(&whole, crop)?;
+    has_content(picture.pixels(), false).then_some(picture)
+}
 
-    // Capture into a device-dependent bitmap (lives in GDI/DWM memory instead of
-    // this process's private working set) and scale-crop straight into the small
-    // target DIB so even a maximized 4K window never spikes process memory.
-    let ddb = Ddb::new(width, height)?;
+/// Draws a window into a bitmap of its size.
+pub fn print_window(hwnd: HWND, bitmap: &Ddb) -> bool {
     // Without this flag, windows that draw with the GPU stay black.
     const PW_RENDERFULLCONTENT: PRINT_WINDOW_FLAGS = PRINT_WINDOW_FLAGS(2);
-    if !unsafe { PrintWindow(hwnd, ddb.dc, PW_RENDERFULLCONTENT) }.as_bool() {
-        return None;
-    }
-    let small = Dib::new(out_w, out_h)?;
-    unsafe {
-        if (out_w, out_h) == (crop_w, crop_h) {
-            BitBlt(
-                small.dc,
-                0,
-                0,
-                out_w as i32,
-                out_h as i32,
-                Some(ddb.dc),
-                crop.left,
-                crop.top,
-                SRCCOPY,
-            )
-            .ok()?;
-        } else {
-            SetStretchBltMode(small.dc, HALFTONE);
-            let _ = SetBrushOrgEx(small.dc, 0, 0, None);
-            if !StretchBlt(
-                small.dc,
-                0,
-                0,
-                out_w as i32,
-                out_h as i32,
-                Some(ddb.dc),
-                crop.left,
-                crop.top,
-                crop_w as i32,
-                crop_h as i32,
-                SRCCOPY,
-            )
-            .as_bool()
-            {
-                return None;
-            }
-        }
-    }
-    drop(ddb);
-    let pixels = small.pixels();
-    if pixels.iter().all(|&p| p | OPAQUE == OPAQUE) {
-        return None;
-    }
-    Some(make(out_w, out_h, pixels))
+    unsafe { PrintWindow(hwnd, bitmap.dc, PW_RENDERFULLCONTENT) }.as_bool()
 }
 
 /// The icon of the window, or of its program, about `size` pixels wide.
@@ -396,14 +383,14 @@ fn from_work_area(normal: RECT, monitor: RECT, work: RECT) -> RECT {
 
 /// A device-dependent bitmap in GDI memory for capturing full-size windows
 /// without committing a large buffer inside this process.
-struct Ddb {
+pub struct Ddb {
     dc: HDC,
     /// Freed after `drop` deletes `dc`.
     _bitmap: Owned<HBITMAP>,
 }
 
 impl Ddb {
-    fn new(width: u32, height: u32) -> Option<Self> {
+    pub fn new(width: u32, height: u32) -> Option<Self> {
         unsafe {
             let screen = GetDC(None);
             if screen.is_invalid() {
@@ -436,7 +423,7 @@ pub struct Dib {
     /// Freed after `drop` has deleted the DC that uses it.
     _bitmap: Owned<HBITMAP>,
     pub pixels: *mut u32,
-    len: usize,
+    pub size: (u32, u32),
 }
 
 // Safety: Windows lets any thread use these, one at a time.
@@ -453,7 +440,7 @@ impl Dib {
                 dc: CreateCompatibleDC(None),
                 _bitmap: Owned::new(bitmap),
                 pixels: memory.cast(),
-                len: width as usize * height as usize,
+                size: (width, height),
             };
             // Windows runs out of these when a program leaks them.
             if dib.pixels.is_null() || dib.dc.is_invalid() {
@@ -464,11 +451,32 @@ impl Dib {
         }
     }
 
-    fn pixels(&self) -> &[u32] {
+    /// Copies a part of a bitmap, and makes it as large as this one.
+    pub fn copy(&self, from: &Ddb, part: RECT) -> Option<()> {
+        let (width, height) = (self.size.0 as i32, self.size.1 as i32);
+        let (x, y) = (part.left, part.top);
+        let (part_w, part_h) = (part.right - x, part.bottom - y);
+        let from = Some(from.dc);
+        unsafe {
+            if (part_w, part_h) == (width, height) {
+                return BitBlt(self.dc, 0, 0, width, height, from, x, y, SRCCOPY).ok();
+            }
+            SetStretchBltMode(self.dc, HALFTONE);
+            let _ = SetBrushOrgEx(self.dc, 0, 0, None);
+            StretchBlt(
+                self.dc, 0, 0, width, height, from, x, y, part_w, part_h, SRCCOPY,
+            )
+            .as_bool()
+            .then_some(())
+        }
+    }
+
+    pub fn pixels(&self) -> &[u32] {
+        let length = self.size.0 as usize * self.size.1 as usize;
         unsafe {
             // Windows may still have drawing to do.
             let _ = GdiFlush();
-            slice::from_raw_parts(self.pixels, self.len)
+            slice::from_raw_parts(self.pixels, length)
         }
     }
 }
@@ -845,6 +853,17 @@ mod tests {
         assert!(picture(&gone, (100, 100), |_, _, _| ()).is_none());
         assert!(icon(&gone, 32).is_none());
         assert!(!activate(gone.handle));
+    }
+
+    #[test]
+    fn an_empty_picture_is_told_from_one_with_content() {
+        assert!(!has_content(&[], false));
+        // The alpha has no meaning.
+        assert!(!has_content(&[0, OPAQUE], false));
+        assert!(has_content(&[0, 1], false) && has_content(&[0, 1], true));
+        // An open window can be all white, but a minimized one is then empty.
+        assert!(has_content(&[OPAQUE | 0xFF_FFFF; 4], false));
+        assert!(!has_content(&[OPAQUE | 0xFF_FFFF; 4], true));
     }
 
     #[test]

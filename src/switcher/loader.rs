@@ -125,7 +125,7 @@ pub fn picture_size((w, h): (f32, f32)) -> (u32, u32) {
 impl Loader {
     /// Starts to load everything, the nearest cards first. `sizes` are those of
     /// the cards in the middle of the deck. `has_first` says that the first card
-    /// has its sharpest picture.
+    /// has its sharpest picture. `saved` are for windows that give no picture now.
     pub fn start(
         saved: Vec<Option<Texture>>,
         windows: &[Window],
@@ -137,11 +137,7 @@ impl Loader {
     ) -> Self {
         let mut pictures = Pictures {
             here: vec![NO_PICTURE; sizes.len()],
-            failed: windows
-                .iter()
-                .zip(&saved)
-                .map(|(window, picture)| window.minimized && picture.is_none())
-                .collect(),
+            failed: vec![false; sizes.len()],
             sizes,
             order: Vec::new(),
             wanted: Vec::new(),
@@ -228,14 +224,11 @@ fn load_pictures(
         // It counts from now on, so a change while it loads is not missed.
         let before = std::mem::replace(&mut pictures.here[index], detail);
         drop(pictures);
-        let loaded = if windows[index].minimized {
-            saved[index].clone()
-        } else {
-            open::picture(&windows[index], size, |w, h, pixels| {
-                Texture::new((w, h), pixels, detail)
-            })
-            .flatten()
-        };
+        let loaded = open::picture(&windows[index], size, |w, h, pixels| {
+            Texture::new((w, h), pixels, detail)
+        })
+        .flatten()
+        .or_else(|| saved[index].clone());
         let failed = loaded.is_none();
         if let Some(texture) = loaded {
             if sender.send(Loaded::Picture(index, texture)).is_err() {

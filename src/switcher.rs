@@ -8,6 +8,7 @@ mod preview;
 mod previews;
 mod render;
 mod scene;
+mod thumbnail;
 mod title;
 mod windows;
 

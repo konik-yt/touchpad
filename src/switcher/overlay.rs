@@ -146,7 +146,13 @@ pub fn create_window(name: PCWSTR, on_message: WNDPROC) -> Result<HWND> {
     }
 }
 
-extern "system" fn on_message(window: HWND, message: u32, a: WPARAM, b: LPARAM) -> LRESULT {
+/// Leaves every message to Windows.
+pub(super) extern "system" fn on_message(
+    window: HWND,
+    message: u32,
+    a: WPARAM,
+    b: LPARAM,
+) -> LRESULT {
     unsafe { DefWindowProcW(window, message, a, b) }
 }
 
@@ -295,8 +301,31 @@ struct Deck {
 struct Report {
     begun: Instant,
     first: Option<Duration>,
-    frames: u32,
-    slowest: Duration,
+    /// How long each frame took to draw.
+    frames: Vec<Duration>,
+}
+
+impl Report {
+    fn print(mut self) {
+        let ms = |time: Duration| time.as_secs_f64() * 1000.0;
+        self.frames.sort_unstable();
+        let at = |share: f64| {
+            let last = self.frames.len().saturating_sub(1) as f64;
+            ms(*self
+                .frames
+                .get((last * share) as usize)
+                .unwrap_or(&Duration::ZERO))
+        };
+        println!(
+            "Switcher closed. First frame after {:.1} ms, {} frames, median {:.2} ms, \
+             95% under {:.2} ms, slowest {:.2} ms.",
+            ms(self.first.unwrap_or_default()),
+            self.frames.len(),
+            at(0.5),
+            at(0.95),
+            at(1.0)
+        );
+    }
 }
 
 struct Overlay {
@@ -525,8 +554,8 @@ impl Overlay {
             )?;
         }
         let sizes = windows.iter().map(|w| monitor.picture_size(w)).collect();
-        // Only a minimized window needs a kept picture. It is as coarse as the
-        // loader's smallest ones, so the loader leaves it as it is.
+        // Only a minimized window can need a kept picture, if Windows has none of
+        // it. It is as coarse as the loader's smallest ones.
         let saved = windows
             .iter()
             .map(|window| {
@@ -571,8 +600,7 @@ impl Overlay {
             report: Report {
                 begun,
                 first: None,
-                frames: 0,
-                slowest: Duration::ZERO,
+                frames: Vec::new(),
             },
         });
         Ok(())
@@ -660,8 +688,7 @@ impl Overlay {
         deck.last = deck.scene.is_moving().then_some(now);
 
         let report = &mut deck.report;
-        report.frames += 1;
-        report.slowest = report.slowest.max(now.elapsed());
+        report.frames.push(now.elapsed());
         if is_first {
             report.first = Some(report.begun.elapsed());
             let _ = unsafe { ShowWindow(self.window, SW_SHOWNOACTIVATE) };
@@ -679,12 +706,7 @@ impl Overlay {
             unsafe { SetTimer(Some(self.window), PREVIEW_TIMER, 500, None) };
         }
         if let Some(Deck { report, .. }) = self.deck.take() {
-            println!(
-                "Switcher closed. First frame after {:.1} ms, {} frames, slowest {:.2} ms.",
-                report.first.unwrap_or_default().as_secs_f64() * 1000.0,
-                report.frames,
-                report.slowest.as_secs_f64() * 1000.0
-            );
+            report.print();
         }
     }
 }
