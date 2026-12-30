@@ -471,17 +471,6 @@ impl Dib {
             slice::from_raw_parts(self.pixels, self.len)
         }
     }
-
-    /// The pixels as bytes, blue, green, red and alpha, with every pixel solid.
-    /// GDI leaves the alpha without a meaning.
-    pub fn solid_bytes(&mut self) -> &[u8] {
-        unsafe {
-            let _ = GdiFlush();
-            let pixels = slice::from_raw_parts_mut(self.pixels, self.len);
-            pixels.iter_mut().for_each(|pixel| *pixel |= OPAQUE);
-            slice::from_raw_parts(self.pixels.cast(), self.len * 4)
-        }
-    }
 }
 
 impl Drop for Dib {
@@ -509,14 +498,13 @@ pub fn can_capture(window: isize) -> bool {
     found.is_ok() && protection == WDA_NONE.0
 }
 
-/// Which windows of an open switcher block capture, by their place in its list.
-/// One that has blocked it stays so until the switcher closes, so no picture of
+/// Which windows of the open deck block capture, by their place in its list.
+/// One that has blocked it stays so until the deck closes, so no picture of
 /// it comes back. A window that is gone counts too, as it cannot be asked.
 pub struct Blocked(Vec<bool>);
 
 impl Blocked {
-    /// Notes the windows that block it as the switcher opens. They get no
-    /// pictures, and none of them is in a picture of the screen.
+    /// Notes the windows that block it as the deck opens. They get no pictures.
     pub fn new(windows: &[Window], can_capture: impl Fn(isize) -> bool) -> Self {
         Self(windows.iter().map(|w| !can_capture(w.handle)).collect())
     }
@@ -535,11 +523,6 @@ impl Blocked {
 
     pub fn has(&self, index: usize) -> bool {
         self.0.get(index) == Some(&true)
-    }
-
-    /// Every window that blocks it, by its place in the list.
-    pub fn all(&self) -> impl Iterator<Item = usize> {
-        (0..self.0.len()).filter(|&index| self.has(index))
     }
 }
 
@@ -849,7 +832,6 @@ mod tests {
         assert_eq!(blocked.newly(&windows, |window| window == 1), [1]);
         assert!(blocked.newly(&windows, |_| true).is_empty());
         assert!(!blocked.has(0) && blocked.has(1) && blocked.has(2));
-        assert_eq!(blocked.all().collect::<Vec<_>>(), [1, 2]);
     }
 
     #[test]

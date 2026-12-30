@@ -5,15 +5,14 @@ mod demo;
 mod loader;
 mod overlay;
 mod preview;
-pub mod previews;
+mod previews;
 mod render;
 mod scene;
-pub mod title;
-pub mod windows;
+mod title;
+mod windows;
 
 pub use demo::{ARGUMENT, run as run_demo};
-pub use overlay::{Switcher, create_window, survey};
-pub use scene::cards_to_go;
+pub use overlay::{Switcher, create_window};
 pub use windows::file_icon;
 
 /// Pixels with the alpha multiplied in, 0xAARRGGBB, rows from top to bottom.

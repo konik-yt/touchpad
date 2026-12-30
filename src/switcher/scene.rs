@@ -179,7 +179,7 @@ fn deck_y(overlay: (f32, f32)) -> f32 {
 
 /// How many cards the choice moves when the finger is this far from the chosen
 /// one. Zero until it is far enough, so a short slide goes to the next window.
-pub fn cards_to_go(away: f64) -> i64 {
+fn cards_to_go(away: f64) -> i64 {
     if away.abs() <= HOLD {
         return 0;
     }

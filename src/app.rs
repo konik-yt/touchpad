@@ -357,7 +357,6 @@ impl App {
         match self.file.as_mut().and_then(ConfigFile::read_if_changed) {
             Some(Ok(config)) => {
                 self.config = config;
-                self.actions.choose_view(self.config.live_switcher);
                 self.update_startup();
                 self.tray.check_for_updates(self.config.check_for_updates);
                 println!("Settings loaded.");
