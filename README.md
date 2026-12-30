@@ -64,7 +64,7 @@ Choose Windows for an edge in settings to switch between open windows.
 The switcher has two views. In General, click **Window switcher** to change between them.
 
 - View 1 is the default. It shows the windows as a deck of cards.
-- View 2 shows them as a row over the blurred desktop, drawn on the graphics card. It takes 100 to 150 MB of memory while it is open and gives it back 5 seconds after its last use. If the graphics card cannot show it, View 1 takes its place.
+- View 2 shows them as a row over the blurred desktop, drawn on the graphics card. It takes 100 to 165 MB of memory while it is open and gives it back 5 seconds after its last use. If the graphics card cannot show it, View 1 takes its place.
 
 Both work the same way.
 
@@ -105,7 +105,8 @@ In the file, each program is an entry under `[[apps]]`. An old `disabled_apps` l
 - A double tap can feel delayed by up to 350 ms while the app waits for its second tap.
 - A palm or thumb that brushes an edge more than half a second after the last key could still count as a tap. Taps have not been tested with real typing.
 - Holding a key down, such as Ctrl, counts as typing while the key repeats, so a tap does not run its action then.
-- Under 1 mm from an edge, Windows ignores most taps itself. A tap action still works there.
+- Under 1 mm from an edge, Windows ignores most taps itself. A tap action still works there. If you then tap a corner that has only a double tap within about 150 ms, the click of that second tap can be lost.
+- A hold needs a touchpad that keeps reporting a finger that rests still. It does not run if the reports stop for half a second.
 - Store apps share `ApplicationFrameHost.exe`, so they count as one program.
 - A video in a player that does not share its length with Windows moves with the arrow keys instead, and distance from the edge does not slow it down.
 - Browsers may not share muted or very short videos, so the bottom edge does nothing for those.
