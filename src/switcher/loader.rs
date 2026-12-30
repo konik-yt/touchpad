@@ -395,13 +395,17 @@ mod tests {
         Texture::new((side, side), &pixels, detail).unwrap()
     }
 
-    /// Loads until nothing is left to do. Returns whether each picture that came
-    /// has a time, what was asked for, and what the loader believes is there.
-    fn load(
-        fake: Fake,
-        saved: Vec<Option<Texture>>,
-        pictures: Pictures,
-    ) -> (Vec<(usize, bool)>, Vec<(usize, Detail)>, Vec<Detail>) {
+    #[derive(Debug, PartialEq)]
+    struct Outcome {
+        /// The cards that got a picture, each with whether it has a time.
+        came: Vec<(usize, bool)>,
+        asked: Vec<(usize, Detail)>,
+        /// What the loader believes is there.
+        here: Vec<Detail>,
+    }
+
+    /// Loads until nothing is left to do.
+    fn load(fake: Fake, saved: Vec<Option<Texture>>, pictures: Pictures) -> Outcome {
         let queue = Queue {
             pictures: Mutex::new(pictures),
             changed: Condvar::new(),
@@ -424,7 +428,8 @@ mod tests {
             let came = came.collect();
             drop(loaded);
             let here = queue.pictures().here.clone();
-            (came, fake.asked.lock().unwrap().clone(), here)
+            let asked = fake.asked.lock().unwrap().clone();
+            Outcome { came, asked, here }
         })
     }
 
@@ -436,13 +441,13 @@ mod tests {
             asked: Mutex::default(),
         };
         let saved = || vec![Some(texture(2, COARSEST))];
-        let (came, asked, here) = load(fake(true), saved(), pictures(1));
+        let Outcome { came, asked, here } = load(fake(true), saved(), pictures(1));
         assert_eq!(came, [(0, false)]);
         assert_eq!(asked, [(0, 0)], "it was asked again");
         assert_eq!(here, [COARSEST], "it counts as sharper than it is");
 
         // The window blocks capture now.
-        let (came, asked, here) = load(fake(false), saved(), pictures(1));
+        let Outcome { came, asked, here } = load(fake(false), saved(), pictures(1));
         assert_eq!(came, []);
         assert_eq!((asked, here), (vec![(0, 0)], vec![NO_PICTURE]));
     }
@@ -463,7 +468,7 @@ mod tests {
             asked: Mutex::default(),
         };
         let saved = vec![Some(texture(2, COARSEST)); 12];
-        let (came, asked, here) = load(fake, saved, all);
+        let Outcome { came, asked, here } = load(fake, saved, all);
         assert_eq!(came, [], "an older picture came");
         assert_eq!(asked.len(), sharper, "it was asked again");
         assert_eq!(here, [COARSEST; 12]);
