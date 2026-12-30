@@ -261,12 +261,15 @@ fn survey(fixed: Option<(i32, i32)>) -> Result<(Vec<Window>, bool, Monitor)> {
 /// The picture of the window in front, taken when a finger landed.
 struct Early {
     window: isize,
+    /// Tells whether the handle belongs to another window by now.
+    owner: Option<(u32, u32)>,
     taken: Instant,
     picture: Receiver<Option<Texture>>,
 }
 
 impl Early {
     fn take(front: &Window, limit: (u32, u32)) -> Self {
+        let owner = open::owner(front.handle);
         let (sender, picture) = mpsc::channel();
         let window = front.clone();
         thread::spawn(move || {
@@ -275,9 +278,15 @@ impl Early {
         });
         Self {
             window: front.handle,
+            owner,
             taken: Instant::now(),
             picture,
         }
+    }
+
+    /// Whether it shows this window, which has this owner now.
+    fn shows(&self, window: isize, owner: Option<(u32, u32)>) -> bool {
+        self.window == window && owner.is_some() && self.owner == owner
     }
 }
 
@@ -596,7 +605,7 @@ impl Overlay {
             .unwrap_or_else(|| Coming::take(monitor.area));
         // Before any picture is shown, those of windows that block capture go.
         self.previews.prune(open::owner, open::can_capture);
-        let blocked = open::Blocked::new(&windows, open::can_capture);
+        let mut blocked = open::Blocked::new(&windows, open::can_capture);
         let renderer = self
             .renderer
             .insert(Renderer::new(Some(self.window), monitor.size())?);
@@ -614,15 +623,27 @@ impl Overlay {
 
         // The first card takes the place of the real window, so it needs a
         // picture before anything appears.
+        let left = || PATIENCE.saturating_sub(begun.elapsed());
+        let mut pictures = Pictures::new(windows.len());
         let mut has_first = false;
-        if from_front && !windows[0].minimized {
+        if from_front && !windows[0].minimized && !blocked.has(0) {
+            let front = &windows[0];
             let early = early
-                .filter(|early| early.window == windows[0].handle && early.taken.elapsed() < FRESH)
-                // It may block capture since the picture was taken.
-                .filter(|early| open::can_capture(early.window))
-                .unwrap_or_else(|| Early::take(&windows[0], monitor.picture_size(&windows[0])));
-            if let Ok(Some(picture)) = early.picture.recv_timeout(PATIENCE) {
-                self.previews.keep_open(windows[0].handle, picture.small());
+                .filter(|early| {
+                    early.shows(front.handle, open::owner(front.handle))
+                        && early.taken.elapsed() < FRESH
+                })
+                .unwrap_or_else(|| Early::take(front, monitor.picture_size(front)));
+            let picture = early.picture.recv_timeout(left()).ok().flatten();
+            // While it waited, a window can have closed or started to block capture.
+            for index in blocked.newly(&windows, open::can_capture) {
+                self.previews.forget(windows[index].handle);
+            }
+            if let Some(picture) = picture
+                && early.shows(front.handle, open::owner(front.handle))
+                && pictures.accept(0, Some(early.taken), &blocked)
+            {
+                self.previews.keep_open(front.handle, picture.small());
                 renderer.set_picture(0, picture);
                 scene.picture_arrived(0);
                 has_first = true;
@@ -631,8 +652,7 @@ impl Overlay {
 
         // Once the deck is on the screen, a picture would have the deck in it. So
         // one that is late is not used, and the desktop is only dark.
-        let patience = PATIENCE.saturating_sub(begun.elapsed());
-        let behind = behind.backdrop.recv_timeout(patience).ok().flatten();
+        let behind = behind.backdrop.recv_timeout(left()).ok().flatten();
         let mut shown = None;
         if let Some(behind) = behind.filter(|behind| behind.shown.is_still_allowed()) {
             shown = renderer
@@ -679,7 +699,7 @@ impl Overlay {
         unsafe { SetTimer(Some(self.window), PROTECT_TIMER, PROTECT_MS, None) };
         let deck = self.deck.insert(Deck {
             live: Preview::start(self.window.0 as isize),
-            pictures: Pictures::new(windows.len()),
+            pictures,
             sizes,
             windows,
             blocked,
@@ -819,6 +839,25 @@ mod tests {
         };
         assert_eq!(card.place, Some(place));
         assert_eq!(card.aspect, 1.6);
+    }
+
+    #[test]
+    fn an_early_picture_is_only_for_the_window_that_it_shows() {
+        let early = |owner| Early {
+            window: 1,
+            owner,
+            taken: Instant::now(),
+            picture: mpsc::channel().1,
+        };
+        let taken = early(Some((5, 6)));
+        assert!(taken.shows(1, Some((5, 6))));
+        assert!(!taken.shows(2, Some((5, 6))));
+        // Windows gave the handle to a window of another program or thread.
+        assert!(!taken.shows(1, Some((7, 6))));
+        assert!(!taken.shows(1, Some((5, 7))));
+        // It has closed, now or before the picture was taken.
+        assert!(!taken.shows(1, None));
+        assert!(!early(None).shows(1, None));
     }
 
     #[test]
