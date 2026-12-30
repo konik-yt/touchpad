@@ -333,7 +333,7 @@ impl Deck {
             return;
         }
         let window = &self.windows[index];
-        if !window.minimized {
+        if !window.minimized && taken.is_some() {
             previews.keep_open(window.handle, picture.small());
         }
         // The user may have moved far away from the card meanwhile.
@@ -357,14 +357,15 @@ impl Pictures {
     }
 
     /// Whether a picture may go on its card, which then has it.
-    fn accept(&mut self, index: usize, taken: Instant, blocked: &open::Blocked) -> bool {
+    fn accept(&mut self, index: usize, taken: Option<Instant>, blocked: &open::Blocked) -> bool {
         let Some(last) = self.0.get_mut(index) else {
             return false;
         };
-        if blocked.has(index) || last.is_some_and(|last| last > taken) {
+        // No time at all counts as older than any.
+        if blocked.has(index) || *last > taken {
             return false;
         }
-        *last = Some(taken);
+        *last = taken;
         true
     }
 }
@@ -825,11 +826,15 @@ mod tests {
         let windows = [window(0, 0, 9, 9), window(0, 0, 9, 9)];
         let mut blocked = open::Blocked::new(&windows, |_| true);
         let mut pictures = Pictures::new(2);
-        let early = Instant::now();
-        let late = early + Duration::from_millis(5);
+        let now = Instant::now();
+        let early = Some(now);
+        let late = Some(now + Duration::from_millis(5));
+        // One from an earlier use fills an empty card, and any other replaces it.
+        assert!(pictures.accept(0, None, &blocked));
         assert!(pictures.accept(0, late, &blocked));
         // The loader began this one before the live one, and it arrives after it.
         assert!(!pictures.accept(0, early, &blocked));
+        assert!(!pictures.accept(0, None, &blocked));
         // It says nothing about the other card, which keeps its own.
         assert!(pictures.accept(1, early, &blocked));
         assert!(!pictures.accept(2, late, &blocked));
@@ -837,7 +842,7 @@ mod tests {
         let mut protected = windows;
         protected[0].handle = 7;
         assert_eq!(blocked.newly(&protected, |window| window != 7), [0]);
-        let later = late + Duration::from_millis(5);
+        let later = Some(now + Duration::from_millis(9));
         assert!(!pictures.accept(0, later, &blocked));
         assert!(pictures.accept(1, later, &blocked));
     }

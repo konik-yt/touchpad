@@ -27,7 +27,8 @@ pub struct Target {
 /// A picture of the window of one card.
 pub struct Shot {
     pub index: usize,
-    pub taken: Instant,
+    /// `None` for one that was kept from an earlier use. Any other is newer.
+    pub taken: Option<Instant>,
     pub picture: Texture,
 }
 
@@ -146,7 +147,7 @@ fn follow(desk: &Mutex<Desk>, overlay: isize) {
                 }
             }
         };
-        let taken = Instant::now();
+        let taken = Some(Instant::now());
         if open::can_capture(window.handle)
             && let Some(picture) = now.thumbnail.picture()
             && open::has_content(picture.pixels(), false)
@@ -205,7 +206,7 @@ mod tests {
     fn shot(index: usize) -> Shot {
         Shot {
             index,
-            taken: Instant::now(),
+            taken: Some(Instant::now()),
             picture: Texture::new((2, 2), &[0; 4], 0).unwrap(),
         }
     }
