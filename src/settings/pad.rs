@@ -414,8 +414,12 @@ impl Pad {
         self.lit[edge as usize] > 0.4
     }
 
-    pub fn touch(&mut self, contacts: &[Contact]) {
-        self.touches = contacts.iter().map(|c| (c.x as f32, c.y as f32)).collect();
+    /// Returns whether a finger is somewhere else than before.
+    pub fn touch(&mut self, contacts: &[Contact]) -> bool {
+        let touches = contacts.iter().map(|c| (c.x as f32, c.y as f32)).collect();
+        let changed = self.touches != touches;
+        self.touches = touches;
+        changed
     }
 
     /// Whether the lights still have to follow a change of the widths.

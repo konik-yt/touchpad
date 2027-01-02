@@ -285,12 +285,15 @@ impl View {
         self.cache = None;
     }
 
-    pub fn touch(&mut self, pad: (f64, f64), contacts: &[Contact]) {
-        if !self.pad.is_size(pad.0, pad.1) {
+    /// Returns whether the picture changes. A touchpad keeps reporting a finger
+    /// that rests.
+    pub fn touch(&mut self, pad: (f64, f64), contacts: &[Contact]) -> bool {
+        let resized = !self.pad.is_size(pad.0, pad.1);
+        if resized {
             self.pad = Pad::new(pad, &self.widths());
             self.restyled();
         }
-        self.pad.touch(contacts);
+        self.pad.touch(contacts) || resized
     }
 
     /// Returns whether anything still moves.
