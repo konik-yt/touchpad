@@ -37,6 +37,9 @@ const STYLE: WINDOW_STYLE = WINDOW_STYLE(WS_POPUP.0 | WS_SYSMENU.0 | WS_MINIMIZE
 const FRAME_TIMER: usize = 1;
 /// Windows rounds this to about 16 ms.
 const FRAME_MS: u32 = 10;
+/// After this many frames in a row without memory, the next touch, change or
+/// return of the window tries again.
+const MOST_FAILURES: u32 = 5;
 /// The windows crate has this name only with its controls feature.
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
@@ -49,8 +52,11 @@ struct State {
     last_frame: Option<Instant>,
     /// Whether the user works in this window.
     active: bool,
-    /// Whether the picture changed while the window was minimized or hidden.
+    /// Whether the window shows an old picture, because it was hidden or there
+    /// was no memory for a new one.
     stale: bool,
+    /// How many frames in a row had no memory.
+    failures: u32,
 }
 
 thread_local!(static STATE: RefCell<Option<State>> = const { RefCell::new(None) });
@@ -88,6 +94,7 @@ pub fn run(mut splash: Option<Splash>) -> Result<()> {
         last_frame: None,
         active: false,
         stale: false,
+        failures: 0,
     }));
 
     let corner = splash.as_ref().map(Splash::corner).unwrap_or_default();
@@ -231,9 +238,10 @@ extern "system" fn on_message(
         }
         WM_TIMER => {
             let moving = with_state(State::on_frame);
-            // Without an answer or a picture, the next frame tries again.
-            if render(window) && moving == Some(false) {
-                with_state(|s| s.stop_frames(window));
+            let drawn = render(window);
+            // Without an answer, the next frame tries again.
+            if let Some(moving) = moving {
+                with_state(|s| s.end_frame(window, moving, drawn));
             }
             LRESULT(0)
         }
@@ -298,7 +306,7 @@ extern "system" fn on_message(
                 default()
             } else {
                 // The file may have been edited in the meantime.
-                redraw(with_state(State::reload));
+                redraw(with_state(|s| s.reload() || s.stale));
                 default()
             }
         }
@@ -342,10 +350,14 @@ extern "system" fn on_message(
 /// has to move to new widths.
 fn update(window: HWND, changed: Option<bool>) -> LRESULT {
     if changed == Some(true) {
-        with_state(|s| s.view.changed());
+        let stale = with_state(|s| {
+            s.view.changed();
+            s.stale
+        });
         let drawn = render(window);
         with_state(|s| {
-            if !drawn || s.view.needs_frames() {
+            // A movement may have stopped halfway when the picture became old.
+            if !drawn || stale == Some(true) || s.view.needs_frames() {
                 s.start_frames(window);
             }
         });
@@ -373,10 +385,13 @@ fn is_hidden(window: HWND) -> bool {
 /// Like `render`, also before the window shows up for the first time.
 fn paint(window: HWND) -> bool {
     let shown = with_state(|s| {
-        s.stale = false;
-        let shown = s.view.draw(s.scale)?.show_on(window, None);
+        let shown = s.view.draw(s.scale).map(|c| c.show_on(window, None));
+        s.stale = shown.is_none();
+        if s.stale {
+            s.view.restyled();
+        }
         s.trim();
-        Some(shown)
+        shown
     });
     if let Some(Some(Err(e))) = &shown {
         eprintln!("The window could not be drawn: {e}");
@@ -434,7 +449,16 @@ impl State {
         }
     }
 
+    /// Stops the timer if nothing moves, or if there is no memory for a while.
+    fn end_frame(&mut self, window: HWND, moving: bool, drawn: bool) {
+        self.failures = if drawn { 0 } else { self.failures + 1 };
+        if (drawn && !moving) || self.failures == MOST_FAILURES {
+            self.stop_frames(window);
+        }
+    }
+
     fn stop_frames(&mut self, window: HWND) {
+        self.failures = 0;
         let _ = unsafe { KillTimer(Some(window), FRAME_TIMER) };
         self.last_frame = None;
         self.trim();
@@ -875,6 +899,7 @@ fn show_menu(window: HWND, mut corner: POINT, lines: &Lines) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicU32, Ordering};
     use std::thread;
     use std::time::Duration;
 
@@ -973,7 +998,10 @@ mod tests {
     }
 
     fn state() -> State {
-        let file = format!("touchpad-settings-test-{}.toml", std::process::id());
+        // Tests run at the same time, so each one has its own file.
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        let count = COUNT.fetch_add(1, Ordering::Relaxed);
+        let file = format!("touchpad-test-{}-{count}.toml", std::process::id());
         State {
             view: View::new(Config::default(), (117.0, 72.0), false),
             file: ConfigFile::at(std::env::temp_dir().join(file)).unwrap(),
@@ -984,6 +1012,7 @@ mod tests {
             // that has it.
             active: true,
             stale: false,
+            failures: 0,
         }
     }
 
@@ -993,6 +1022,52 @@ mod tests {
         // Windows refuses a timer for a window that does not exist.
         state.start_frames(HWND(1 as _));
         assert!(state.last_frame.is_none());
+        std::fs::remove_file(state.file.path()).unwrap();
+    }
+
+    #[test]
+    fn frames_without_memory_stop_after_a_few() {
+        let mut state = state();
+        let name = w!("touchpad test");
+        let style = WINDOW_EX_STYLE(0);
+        // This kind of window never shows on a screen.
+        let parent = Some(HWND_MESSAGE);
+        let window = unsafe {
+            CreateWindowExW(
+                style,
+                w!("STATIC"),
+                name,
+                WS_POPUP,
+                0,
+                0,
+                0,
+                0,
+                parent,
+                None,
+                None,
+                None,
+            )
+        };
+        let window = window.unwrap();
+        // The second round shows that a touch or a change starts again.
+        for _ in 0..2 {
+            state.start_frames(window);
+            for _ in 1..MOST_FAILURES {
+                state.end_frame(window, false, false);
+                assert!(state.last_frame.is_some());
+            }
+            state.end_frame(window, false, false);
+            assert!(state.last_frame.is_none());
+        }
+        // A picture in between starts the count over.
+        state.start_frames(window);
+        for drawn in [false, false, false, false, true, false] {
+            state.end_frame(window, true, drawn);
+        }
+        assert!(state.last_frame.is_some());
+        state.end_frame(window, false, true);
+        assert!(state.last_frame.is_none());
+        unsafe { DestroyWindow(window) }.unwrap();
         std::fs::remove_file(state.file.path()).unwrap();
     }
 
@@ -1184,7 +1259,42 @@ mod tests {
             assert!(picture(window) == risen, "the picture is old");
             touch(&[]);
             assert!(picture(window) == flat);
+            assert_eq!(kept(), 1);
         }
+
+        // Windows refuses bitmaps without a size, like ones it has no memory for.
+        let scale = with_state(|s| s.scale).unwrap();
+        let frames = || REPLAY.with_borrow(|r| r.phases[0].frames.len());
+        let fail = |places: &[(f64, f64)]| {
+            with_state(|s| {
+                s.scale = 0.0;
+                s.view.restyled();
+            });
+            let before = frames();
+            touch(places);
+            println!("without memory: {} frames", frames() - before);
+            assert_eq!(frames() - before, MOST_FAILURES as usize);
+            assert_eq!(with_state(|s| (s.view.kept(), s.stale)), Some((0, true)));
+            with_state(|s| s.scale = scale);
+        };
+        fail(&there);
+        touch(&here);
+        touch(&there);
+        assert!(picture(window) == risen, "a touch does not recover");
+        // The finger lifts without memory, so the dots stop halfway.
+        fail(&[]);
+        update(window, Some(true));
+        pump(Duration::from_millis(1500));
+        assert!(picture(window) == flat, "a change does not recover");
+        fail(&there);
+        let _ = unsafe { ShowWindow(window, SW_SHOWMINNOACTIVE) };
+        let _ = unsafe { ShowWindow(window, SW_SHOWNOACTIVATE) };
+        pump(Duration::from_millis(1500));
+        assert!(picture(window) == risen, "a restore does not recover");
+        fail(&[]);
+        activate(1);
+        pump(Duration::from_millis(1500));
+        assert!(picture(window) == flat, "the focus does not recover");
         let _ = unsafe { DestroyWindow(window) };
         with_state(|s| std::fs::remove_file(s.file.path()).unwrap());
     }
