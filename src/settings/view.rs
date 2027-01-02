@@ -1111,21 +1111,23 @@ impl View {
         if self.light { &LIGHT } else { &DARK }
     }
 
-    pub fn draw(&mut self, scale: f32) -> &Canvas {
+    /// Returns `None` if Windows has no memory for a bitmap. Nothing without
+    /// pixels is kept, so the next call tries again.
+    pub fn draw(&mut self, scale: f32) -> Option<&Canvas> {
         if self.still.is_none() {
-            let empty = self.empty.take().unwrap_or_else(|| self.draw_empty(scale));
-            self.still = Some(self.paint_controls(copy(&empty), scale));
-            self.empty = Some(empty);
+            if self.empty.is_none() {
+                self.empty = self.draw_empty(scale);
+            }
+            let base = copy(self.empty.as_ref()?)?;
+            self.still = Some(self.paint_controls(base, scale));
         }
-        let still = self.still.as_ref().unwrap();
-        // The numbers differ if Windows had no memory for one of them.
-        let fits = |frame: &Canvas| frame.pixels().len() == still.pixels().len();
-        let mut canvas = match self.frame.take().filter(fits) {
+        let still = self.still.as_ref()?;
+        let mut canvas = match self.frame.take() {
             Some(mut frame) => {
                 frame.pixels_mut().copy_from_slice(still.pixels());
                 frame
             }
-            None => copy(still),
+            None => copy(still)?,
         };
         let colors = self.colors();
         let shown = Shown {
@@ -1148,13 +1150,16 @@ impl View {
             painter.fill(place, 8.0, c.text);
             painter.text(name, FONT, 11.5, Align::Center, place, c.on_text);
         }
-        self.frame.insert(painter.canvas)
+        Some(self.frame.insert(painter.canvas))
     }
 
-    fn draw_empty(&mut self, scale: f32) -> Canvas {
+    fn draw_empty(&mut self, scale: f32) -> Option<Canvas> {
         let colors = self.colors();
         let size = |length: f32| ((length + 2.0 * MARGIN) * scale).round() as i32;
         let mut canvas = Canvas::new(size(WIDTH), size(HEIGHT));
+        if canvas.pixels().is_empty() {
+            return None;
+        }
         draw_window_shadow(&mut canvas, scale);
         let mut p = Painter {
             canvas,
@@ -1170,7 +1175,7 @@ impl View {
             .draw_still(&mut p.canvas, scale, MARGIN, &colors.pad);
         let title = rect(22.0, 10.0, 200.0, 32.0);
         p.text("touchpad", BOLD, 16.0, Align::Left, title, colors.text);
-        p.canvas
+        Some(p.canvas)
     }
 
     fn paint_controls(&mut self, canvas: Canvas, scale: f32) -> Canvas {
@@ -1723,8 +1728,10 @@ fn widths(config: &Config, app: Option<usize>) -> Widths {
     })
 }
 
-fn copy(from: &Canvas) -> Canvas {
-    Canvas::from_pixels(from.width, from.height, from.pixels())
+/// Returns `None` if Windows has no memory for the copy.
+fn copy(from: &Canvas) -> Option<Canvas> {
+    let copy = Canvas::from_pixels(from.width, from.height, from.pixels());
+    (!copy.pixels().is_empty()).then_some(copy)
 }
 
 /// The name of a program. Without one of its own, it is the product without
@@ -2906,9 +2913,9 @@ mod tests {
         let mut view = view();
         let mut check = |change: &dyn Fn(&mut View)| {
             change(&mut view);
-            let kept = view.draw(1.0).pixels().to_vec();
+            let kept = view.draw(1.0).unwrap().pixels().to_vec();
             view.restyled();
-            assert!(view.draw(1.0).pixels() == kept);
+            assert!(view.draw(1.0).unwrap().pixels() == kept);
         };
         let finger = |x, y| Contact { id: 0, x, y };
         check(&|_| {});
@@ -2947,6 +2954,15 @@ mod tests {
             }
             assert_eq!(view.pad.is_lit(Edge::Left), lit);
         }
+    }
+
+    #[test]
+    fn a_bitmap_without_memory_is_not_kept() {
+        let mut view = view();
+        // Windows refuses a bitmap without a size, like one it has no memory for.
+        assert!(view.draw(0.0).is_none());
+        assert!(view.empty.is_none() && view.still.is_none() && view.frame.is_none());
+        assert!(view.draw(1.0).is_some());
     }
 
     /// Windows in many states, each with a name and a scale.
@@ -3133,7 +3149,7 @@ mod tests {
     #[ignore = "writes files"]
     fn preview() {
         for (name, mut view, scale) in examples() {
-            view.draw(scale).save_preview(name);
+            view.draw(scale).unwrap().save_preview(name);
         }
     }
 

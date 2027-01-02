@@ -960,7 +960,7 @@ impl ConfigFile {
         Self::at(Path::new(&folder).join("touchpad").join("config.toml"))
     }
 
-    fn at(path: PathBuf) -> io::Result<Self> {
+    pub fn at(path: PathBuf) -> io::Result<Self> {
         if let Some(folder) = path.parent() {
             fs::create_dir_all(folder)?;
         }

@@ -45,7 +45,7 @@ struct State {
     file: ConfigFile,
     pads: Vec<Touchpad>,
     scale: f32,
-    /// When the last frame was drawn, or `None` while nothing moves.
+    /// When the last frame was drawn, or `None` while the frame timer is off.
     last_frame: Option<Instant>,
 }
 
@@ -159,7 +159,9 @@ fn create_window(corner: POINT) -> Result<HWND> {
             None,
         )?;
         fit(window, GetDpiForWindow(window), None)?;
-        render(window);
+        if !render(window) {
+            with_state(|s| s.start_frames(window));
+        }
         let _ = ShowWindow(window, SW_SHOWNORMAL);
         let _ = SetForegroundWindow(window);
         Ok(window)
@@ -214,17 +216,19 @@ extern "system" fn on_message(
             LRESULT(part.unwrap_or(HTCLIENT) as isize)
         }
         WM_INPUT => {
-            if with_state(|s| s.on_touch(HRAWINPUT(lparam.0 as _))) == Some(true) {
-                unsafe { SetTimer(Some(window), FRAME_TIMER, FRAME_MS, None) };
-            }
+            with_state(|s| {
+                if s.on_touch(HRAWINPUT(lparam.0 as _)) {
+                    s.start_frames(window);
+                }
+            });
             default()
         }
         WM_TIMER => {
-            let moving = with_state(State::on_frame) == Some(true);
-            if !moving {
-                let _ = unsafe { KillTimer(Some(window), FRAME_TIMER) };
+            let moving = with_state(State::on_frame);
+            // Without an answer or a picture, the next frame tries again.
+            if render(window) && moving == Some(false) {
+                with_state(|s| s.stop_frames(window));
             }
-            render(window);
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
@@ -322,24 +326,28 @@ extern "system" fn on_message(
 /// has to move to new widths.
 fn update(window: HWND, changed: Option<bool>) -> LRESULT {
     if changed == Some(true) {
-        let start = with_state(|s| {
-            s.view.changed();
-            s.view.needs_frames() && s.start_frames()
+        with_state(|s| s.view.changed());
+        let drawn = render(window);
+        with_state(|s| {
+            if !drawn || s.view.needs_frames() {
+                s.start_frames(window);
+            }
         });
-        render(window);
-        if start == Some(true) {
-            unsafe { SetTimer(Some(window), FRAME_TIMER, FRAME_MS, None) };
-        }
     }
     LRESULT(0)
 }
 
 /// Draws the window. Windows keeps the picture, so this runs only on changes.
-fn render(window: HWND) {
-    let shown = with_state(|s| s.view.draw(s.scale).show_on(window, None));
-    if let Some(Err(e)) = shown {
+/// Returns false if there was no memory for the picture.
+fn render(window: HWND) -> bool {
+    let shown = with_state(|s| {
+        let canvas = s.view.draw(s.scale)?;
+        Some(canvas.show_on(window, None))
+    });
+    if let Some(Some(Err(e))) = &shown {
         eprintln!("The window could not be drawn: {e}");
     }
+    !matches!(shown, Some(None))
 }
 
 fn is_held(key: VIRTUAL_KEY) -> bool {
@@ -355,7 +363,7 @@ enum Key {
 }
 
 impl State {
-    /// Returns whether the animation has to start.
+    /// Returns whether the picture changes.
     fn on_touch(&mut self, handle: HRAWINPUT) -> bool {
         let Some(mut input) = Input::read(handle) else {
             return false;
@@ -379,18 +387,22 @@ impl State {
                 touched |= self.view.touch(size, &touches.fingers);
             }
         }
-        touched && self.start_frames()
+        touched
     }
 
-    /// Returns whether the frame timer has to be set. Setting a running timer
-    /// again would put off its next frame, and a touchpad reports faster than
-    /// the timer runs.
-    fn start_frames(&mut self) -> bool {
-        let start = self.last_frame.is_none();
-        if start {
+    /// Setting a running timer again would put off its next frame, and a
+    /// touchpad reports faster than the timer runs.
+    fn start_frames(&mut self, window: HWND) {
+        if self.last_frame.is_none()
+            && unsafe { SetTimer(Some(window), FRAME_TIMER, FRAME_MS, None) } != 0
+        {
             self.last_frame = Some(Instant::now());
         }
-        start
+    }
+
+    fn stop_frames(&mut self, window: HWND) {
+        let _ = unsafe { KillTimer(Some(window), FRAME_TIMER) };
+        self.last_frame = None;
     }
 
     /// Returns whether anything still moves.
@@ -400,7 +412,7 @@ impl State {
             now.duration_since(last).as_secs_f32().min(0.05)
         });
         let moving = self.view.step(seconds, theme::wants_animation());
-        self.last_frame = moving.then_some(now);
+        self.last_frame = Some(now);
         moving
     }
 
@@ -905,6 +917,26 @@ mod tests {
         }
     }
 
+    fn state() -> State {
+        let file = format!("touchpad-settings-test-{}.toml", std::process::id());
+        State {
+            view: View::new(Config::default(), (117.0, 72.0), false),
+            file: ConfigFile::at(std::env::temp_dir().join(file)).unwrap(),
+            pads: Vec::new(),
+            scale: 1.0,
+            last_frame: None,
+        }
+    }
+
+    #[test]
+    fn a_timer_that_did_not_start_is_tried_again() {
+        let mut state = state();
+        // Windows refuses a timer for a window that does not exist.
+        state.start_frames(HWND(1 as _));
+        assert!(state.last_frame.is_none());
+        std::fs::remove_file(state.file.path()).unwrap();
+    }
+
     /// Takes as much longer as a slower processor would need.
     fn stretched<T>(run: impl FnOnce() -> T) -> T {
         let begin = Instant::now();
@@ -930,11 +962,11 @@ mod tests {
                     r.waiting.push(report);
                 }
             });
-            let start =
-                with_state(|s| s.view.touch((117.0, 72.0), &fingers(report)) && s.start_frames());
-            if start == Some(true) {
-                unsafe { SetTimer(Some(window), FRAME_TIMER, FRAME_MS, None) };
-            }
+            with_state(|s| {
+                if s.view.touch((117.0, 72.0), &fingers(report)) {
+                    s.start_frames(window);
+                }
+            });
             // The finger also moves the cursor, which reaches a button now and then.
             if let (3, i) = phase_of(report)
                 && i % 20 == 0
@@ -982,13 +1014,7 @@ mod tests {
         let slower = std::env::var("TOUCHPAD_SLOWER").map_or(1, |s| s.parse().unwrap());
         SLOWER.set(slower).unwrap();
         fonts::add();
-        STATE.set(Some(State {
-            view: View::new(Config::default(), (117.0, 72.0), false),
-            file: ConfigFile::open().unwrap(),
-            pads: Vec::new(),
-            scale: 1.0,
-            last_frame: None,
-        }));
+        STATE.set(Some(state()));
         let window = unsafe {
             let class = WNDCLASSW {
                 lpfnWndProc: Some(on_replay),
