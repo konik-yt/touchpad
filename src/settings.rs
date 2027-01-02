@@ -310,10 +310,12 @@ extern "system" fn on_message(
                 default()
             }
         }
-        // The window is back after it was minimized or hidden.
+        // The window may have been minimized, hidden or brought back.
         WM_WINDOWPOSCHANGED => {
             let result = default();
-            if with_state(|s| s.stale) == Some(true) && !is_hidden(window) {
+            if is_hidden(window) {
+                with_state(|s| s.view.restyled());
+            } else if with_state(|s| s.stale) == Some(true) {
                 redraw(Some(true));
             }
             result
@@ -1249,6 +1251,9 @@ mod tests {
         ] {
             let _ = unsafe { ShowWindow(window, hide) };
             assert!(is_hidden(window));
+            pump(Duration::from_millis(300));
+            println!("minimized or hidden before a touch:");
+            assert_eq!(kept(), 0);
             touch(&there);
             println!("minimized or hidden after a touch:");
             assert_eq!(kept(), 0);
