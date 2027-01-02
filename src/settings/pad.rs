@@ -976,6 +976,16 @@ mod tests {
     }
 
     #[test]
+    fn a_finger_that_rests_changes_nothing() {
+        let mut pad = Pad::new((117.0, 72.0), &WIDTHS);
+        assert!(!pad.touch(&[]));
+        assert!(pad.touch(&[touch(60.0, 30.0)]));
+        assert!(!pad.touch(&[touch(60.0, 30.0)]));
+        assert!(pad.touch(&[touch(60.5, 30.0)]));
+        assert!(pad.touch(&[]));
+    }
+
+    #[test]
     fn a_strip_lights_up_where_the_finger_is() {
         for (contact, edge, spot) in [
             (touch(4.0, 36.0), Edge::Left, 0.5),
