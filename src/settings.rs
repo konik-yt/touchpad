@@ -900,12 +900,13 @@ mod tests {
     /// How often a touchpad reports, taken from a recording of a real one.
     const REPORT: Duration = Duration::from_micros(7200);
     /// What the fingers do, and for how many reports.
-    const PHASES: [(&str, usize); 6] = [
+    const PHASES: [(&str, usize); 7] = [
         ("one finger moves", 350),
         ("moves and rests in turn", 420),
         ("one finger rests", 140),
         ("moves over the buttons", 280),
         ("three fingers move", 350),
+        ("slides on an edge", 210),
         ("lifted", 140),
     ];
 
@@ -917,7 +918,8 @@ mod tests {
     struct Phase {
         /// When each frame was on its way to the screen.
         frames: Vec<Instant>,
-        /// How long the window was busy with each frame.
+        /// How long the window was busy with each frame, and with each redraw
+        /// for a button.
         work: Vec<Duration>,
         /// From each new place of a finger to the end of the frame that used it.
         delays: Vec<Duration>,
@@ -961,6 +963,11 @@ mod tests {
             2 => vec![on_circle(0, 0)],
             3 => vec![on_circle(0, i)],
             4 => (0..3).map(|id| on_circle(id, i)).collect(),
+            5 => vec![Contact {
+                id: 0,
+                x: 4.0,
+                y: 36.0 + 22.0 * (i as f64 * 0.045).sin(),
+            }],
             _ => Vec::new(),
         }
     }
@@ -1024,10 +1031,12 @@ mod tests {
                 && i % 20 == 0
             {
                 let target = (i % 40 == 0).then_some(Id::General);
+                let begin = Instant::now();
                 stretched(|| {
                     with_state(|s| s.view.hover = target);
                     update(window, Some(true))
                 });
+                REPLAY.with_borrow_mut(|r| r.phases[r.now].work.push(begin.elapsed()));
             }
             return LRESULT(0);
         }
@@ -1209,6 +1218,7 @@ mod tests {
             unsafe { DispatchMessageW(&message) };
         }
         fed.join().unwrap();
+        with_state(|s| std::fs::remove_file(s.file.path()).unwrap());
 
         let scale = with_state(|s| s.scale).unwrap();
         println!("scale {scale}, {slower} times slower, times in ms: median / 95% / slowest");
