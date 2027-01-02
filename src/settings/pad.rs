@@ -43,6 +43,8 @@ const LIGHT_REACH: f32 = 16.0;
 const HALO: f32 = 5.0;
 /// How far from a bar its groove and soft edge reach.
 const RIM: f32 = 1.5;
+/// How much wider the groove is than the bar.
+const GROOVE: f32 = 0.6;
 /// How far the middle of a corner spot is from both sides, and its radius.
 const SPOT_INSET: f32 = 4.5;
 const SPOT_RADIUS: f32 = 3.0;
@@ -872,7 +874,7 @@ impl Raster<'_> {
                     let near = 1.0 - distance / HALO;
                     blend(pixel, look.light, near * near * 0.5 * look.lit);
                 }
-                if distance > RIM {
+                if distance > RIM.min(GROOVE + inside) {
                     continue;
                 }
                 let step = if distance < -inside && under.is_empty() {
@@ -903,14 +905,18 @@ impl Raster<'_> {
                 }
                 let mut over = *pixel;
                 if look.has_groove {
-                    blend(&mut over, look.groove, cover(distance - 0.6));
+                    blend(&mut over, look.groove, cover(distance - GROOVE));
                 }
                 let from_spot = (bar.along(place) - look.spot).abs() / LIGHT_REACH;
                 let near = look.lit * ((1.0 - from_spot) / 0.7).clamp(0.0, 1.0);
                 let color = mix(look.line, look.light, near);
                 let alpha = look.idle + (1.0 - look.idle) * near;
                 blend(&mut over, color, alpha * cover(distance));
-                blend(pixel, rgb(over), show);
+                if show == 1.0 {
+                    *pixel = over;
+                } else {
+                    blend(pixel, rgb(over), show);
+                }
             }
         }
     }
