@@ -324,7 +324,7 @@ fn update(window: HWND, changed: Option<bool>) -> LRESULT {
     if changed == Some(true) {
         let start = with_state(|s| {
             s.view.changed();
-            s.view.is_resizing() && s.start_frames()
+            s.view.needs_frames() && s.start_frames()
         });
         render(window);
         if start == Some(true) {

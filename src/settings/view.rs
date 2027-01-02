@@ -299,9 +299,9 @@ impl View {
         self.pad.step(&self.widths(), seconds, animate)
     }
 
-    /// Whether a change of a width has started a movement.
-    pub fn is_resizing(&self) -> bool {
-        self.pad.is_resizing(&self.widths())
+    /// Whether the pad may have to move after a change of the settings.
+    pub fn needs_frames(&self) -> bool {
+        self.pad.is_touched() || self.pad.is_resizing(&self.widths())
     }
 
     /// The edge that the Slide page is about. A corner has no Slide page.
@@ -2471,6 +2471,29 @@ mod tests {
             view.touch((117.0, 72.0), &[]);
             while view.step(0.016, true) {}
         });
+    }
+
+    #[test]
+    fn a_resting_finger_lights_an_edge_that_is_switched_on() {
+        let mut view = view();
+        view.touch(
+            (117.0, 72.0),
+            &[Contact {
+                id: 0,
+                x: 4.0,
+                y: 36.0,
+            }],
+        );
+        while view.step(0.016, true) {}
+        for (action, lit) in [(Action::Off, false), (Action::Volume, true)] {
+            view.config.left.action = action;
+            view.changed();
+            // The finger rests, so no report starts the frames.
+            if view.needs_frames() {
+                while view.step(0.016, true) {}
+            }
+            assert_eq!(view.pad.is_lit(Edge::Left), lit);
+        }
     }
 
     /// Windows in many states, each with a name and a scale.

@@ -432,6 +432,11 @@ impl Pad {
         changed
     }
 
+    /// A finger that rests can belong to another strip after a change.
+    pub fn is_touched(&self) -> bool {
+        !self.touches.is_empty()
+    }
+
     /// Whether the lights still have to follow a change of the widths.
     pub fn is_resizing(&self, widths: &Widths) -> bool {
         (0..4).any(|i| self.reach[i] != reach(widths[i].unwrap_or(8.0)))
