@@ -324,12 +324,7 @@ fn update(window: HWND, changed: Option<bool>) -> LRESULT {
     if changed == Some(true) {
         let start = with_state(|s| {
             s.view.changed();
-            // Setting a running timer again would put off its next frame.
-            let start = s.view.is_resizing() && s.last_frame.is_none();
-            if start {
-                s.last_frame = Some(Instant::now());
-            }
-            start
+            s.view.is_resizing() && s.start_frames()
         });
         render(window);
         if start == Some(true) {
@@ -388,12 +383,22 @@ impl State {
         let mut touched = false;
         for report in input.reports() {
             if let Some(touches) = pad.read(report) {
-                self.view
-                    .touch((pad.width(), pad.height()), &touches.fingers);
-                touched = true;
+                let size = (pad.width(), pad.height());
+                touched |= self.view.touch(size, &touches.fingers);
             }
         }
-        touched && self.last_frame.is_none()
+        touched && self.start_frames()
+    }
+
+    /// Returns whether the frame timer has to be set. Setting a running timer
+    /// again would put off its next frame, and a touchpad reports faster than
+    /// the timer runs.
+    fn start_frames(&mut self) -> bool {
+        let start = self.last_frame.is_none();
+        if start {
+            self.last_frame = Some(Instant::now());
+        }
+        start
     }
 
     /// Returns whether anything still moves.
@@ -933,10 +938,8 @@ mod tests {
                     r.waiting.push(report);
                 }
             });
-            let start = with_state(|s| {
-                s.view.touch((117.0, 72.0), &fingers(report));
-                s.last_frame.is_none()
-            });
+            let start =
+                with_state(|s| s.view.touch((117.0, 72.0), &fingers(report)) && s.start_frames());
             if start == Some(true) {
                 unsafe { SetTimer(Some(window), FRAME_TIMER, FRAME_MS, None) };
             }
