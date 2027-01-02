@@ -2901,6 +2901,31 @@ mod tests {
         assert_eq!(asked, ["program0.exe", "program1.exe", "new.exe"]);
     }
 
+    #[test]
+    fn a_picture_with_kept_parts_is_the_same_as_a_new_one() {
+        let mut view = view();
+        let mut check = |change: &dyn Fn(&mut View)| {
+            change(&mut view);
+            let kept = view.draw(1.0).pixels().to_vec();
+            view.restyled();
+            assert!(view.draw(1.0).pixels() == kept);
+        };
+        let finger = |x, y| Contact { id: 0, x, y };
+        check(&|_| {});
+        check(&|view| {
+            view.touch((117.0, 72.0), &[finger(60.0, 30.0)]);
+            view.step(0.016, true);
+        });
+        check(&|view| {
+            view.hover = Some(Id::General);
+            view.changed();
+        });
+        check(&|view| {
+            view.touch((117.0, 72.0), &[]);
+            while view.step(0.016, true) {}
+        });
+    }
+
     /// Windows in many states, each with a name and a scale.
     fn examples() -> Vec<(&'static str, View, f32)> {
         crate::fonts::add();
