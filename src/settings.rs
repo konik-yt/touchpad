@@ -818,3 +818,261 @@ fn show_menu(window: HWND, mut corner: POINT, lines: &Lines) -> Option<usize> {
     };
     choice.checked_sub(1)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::OnceLock;
+    use std::thread;
+    use std::time::Duration;
+
+    use windows::Win32::System::ProcessStatus::{
+        GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+    };
+    use windows::Win32::System::Threading::GetCurrentProcess;
+    use windows::Win32::UI::HiDpi::{
+        DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+    };
+
+    use super::*;
+    use crate::gesture::Contact;
+
+    /// Stands for a `WM_INPUT` with the report that has the number in `wparam`.
+    const WM_REPORT: u32 = WM_APP + 1;
+    /// How often a touchpad reports, taken from a recording of a real one.
+    const REPORT: Duration = Duration::from_micros(7200);
+    /// What the fingers do, and for how many reports.
+    const PHASES: [(&str, usize); 6] = [
+        ("one finger moves", 350),
+        ("moves and rests in turn", 420),
+        ("one finger rests", 140),
+        ("moves over the buttons", 280),
+        ("three fingers move", 350),
+        ("lifted", 140),
+    ];
+
+    static BEGIN: OnceLock<Instant> = OnceLock::new();
+    /// How many times slower than this computer the window runs.
+    static SLOWER: OnceLock<u32> = OnceLock::new();
+
+    #[derive(Default)]
+    struct Phase {
+        /// When each frame was on its way to the screen.
+        frames: Vec<Instant>,
+        /// How long the window was busy with each frame.
+        work: Vec<Duration>,
+        /// From each new place of a finger to the end of the frame that used it.
+        delays: Vec<Duration>,
+    }
+
+    #[derive(Default)]
+    struct Replay {
+        phases: [Phase; PHASES.len()],
+        now: usize,
+        /// The reports that no frame has shown yet.
+        waiting: Vec<usize>,
+    }
+
+    thread_local!(static REPLAY: RefCell<Replay> = RefCell::default());
+
+    /// The phase of a report, and its number in that phase.
+    fn phase_of(mut report: usize) -> (usize, usize) {
+        for (i, (_, count)) in PHASES.iter().enumerate() {
+            if report < *count {
+                return (i, report);
+            }
+            report -= count;
+        }
+        (PHASES.len() - 1, report)
+    }
+
+    fn fingers(report: usize) -> Vec<Contact> {
+        let (phase, i) = phase_of(report);
+        let on_circle = |id: u32, step: usize| {
+            let (sin, cos) = (step as f64 * 0.045 + f64::from(id) * 2.1).sin_cos();
+            Contact {
+                id,
+                x: 58.0 + 26.0 * cos,
+                y: 36.0 + 14.0 * sin,
+            }
+        };
+        match phase {
+            0 => vec![on_circle(0, i)],
+            // Moves for 30 reports and then rests for 40.
+            1 => vec![on_circle(0, i / 70 * 30 + (i % 70).min(30))],
+            2 => vec![on_circle(0, 0)],
+            3 => vec![on_circle(0, i)],
+            4 => (0..3).map(|id| on_circle(id, i)).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Takes as much longer as a slower processor would need.
+    fn stretched<T>(run: impl FnOnce() -> T) -> T {
+        let begin = Instant::now();
+        let result = run();
+        let whole = begin.elapsed() * *SLOWER.get().unwrap();
+        while begin.elapsed() < whole {
+            std::hint::spin_loop();
+        }
+        result
+    }
+
+    extern "system" fn on_replay(
+        window: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        if message == WM_REPORT {
+            let report = wparam.0;
+            REPLAY.with_borrow_mut(|r| {
+                r.now = phase_of(report).0;
+                if report == 0 || fingers(report) != fingers(report - 1) {
+                    r.waiting.push(report);
+                }
+            });
+            let start = with_state(|s| {
+                s.view.touch((117.0, 72.0), &fingers(report));
+                s.last_frame.is_none()
+            });
+            if start == Some(true) {
+                unsafe { SetTimer(Some(window), FRAME_TIMER, FRAME_MS, None) };
+            }
+            // The finger also moves the cursor, which reaches a button now and then.
+            if let (3, i) = phase_of(report)
+                && i % 20 == 0
+            {
+                let target = (i % 40 == 0).then_some(Id::General);
+                stretched(|| {
+                    with_state(|s| s.view.hover = target);
+                    update(window, Some(true))
+                });
+            }
+            return LRESULT(0);
+        }
+        let begin = Instant::now();
+        let result = stretched(|| on_message(window, message, wparam, lparam));
+        if message == WM_TIMER {
+            let end = Instant::now();
+            REPLAY.with_borrow_mut(|r| {
+                for report in std::mem::take(&mut r.waiting) {
+                    let made = *BEGIN.get().unwrap() + REPORT * report as u32;
+                    r.phases[phase_of(report).0].delays.push(end - made);
+                }
+                let phase = &mut r.phases[r.now];
+                phase.frames.push(end);
+                phase.work.push(end - begin);
+            });
+        }
+        result
+    }
+
+    /// Replays made-up touches in the real window and prints how far the dots
+    /// are behind. `TOUCHPAD_AT` is a point of the screen for the window, such as
+    /// `3000,100`. The window does not take the focus. `TOUCHPAD_SLOWER=5` stretches
+    /// all work of the window to five times its length, like a slower processor.
+    /// Run it with
+    /// `cargo test --release dots_follow -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "opens a window for some seconds"]
+    fn dots_follow_the_fingers() {
+        let at = std::env::var("TOUCHPAD_AT").expect("TOUCHPAD_AT says where the window opens");
+        let (x, y) = at.split_once(',').unwrap();
+        let (x, y) = (x.parse().unwrap(), y.parse().unwrap());
+        unsafe {
+            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        }
+        let slower = std::env::var("TOUCHPAD_SLOWER").map_or(1, |s| s.parse().unwrap());
+        SLOWER.set(slower).unwrap();
+        fonts::add();
+        STATE.set(Some(State {
+            view: View::new(Config::default(), (117.0, 72.0), false),
+            file: ConfigFile::open().unwrap(),
+            pads: Vec::new(),
+            scale: 1.0,
+            last_frame: None,
+        }));
+        let window = unsafe {
+            let class = WNDCLASSW {
+                lpfnWndProc: Some(on_replay),
+                lpszClassName: w!("TouchpadReplay"),
+                ..Default::default()
+            };
+            RegisterClassW(&class);
+            let style = WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT;
+            let name = w!("touchpad replay");
+            CreateWindowExW(
+                style,
+                class.lpszClassName,
+                name,
+                STYLE,
+                x,
+                y,
+                0,
+                0,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+        };
+        fit(window, unsafe { GetDpiForWindow(window) }, None).unwrap();
+        render(window);
+        let _ = unsafe { ShowWindow(window, SW_SHOWNOACTIVATE) };
+
+        let handle = window.0 as usize;
+        let count: usize = PHASES.iter().map(|(_, count)| count).sum();
+        let fed = thread::spawn(move || {
+            let window = Some(HWND(handle as _));
+            let begin = *BEGIN.get_or_init(|| Instant::now() + Duration::from_millis(200));
+            for report in 0..count {
+                let due = begin + REPORT * report as u32;
+                thread::sleep(due.saturating_duration_since(Instant::now()));
+                unsafe { PostMessageW(window, WM_REPORT, WPARAM(report), LPARAM(0)) }.unwrap();
+            }
+            unsafe { PostMessageW(window, WM_CLOSE, WPARAM(0), LPARAM(0)) }.unwrap();
+        });
+        let mut message = MSG::default();
+        while unsafe { GetMessageW(&mut message, None, 0, 0) }.0 > 0 {
+            unsafe { DispatchMessageW(&message) };
+        }
+        fed.join().unwrap();
+
+        let scale = with_state(|s| s.scale).unwrap();
+        println!("scale {scale}, {slower} times slower, times in ms: median / 95% / slowest");
+        REPLAY.with_borrow_mut(|r| {
+            for ((name, count), phase) in PHASES.iter().zip(&mut r.phases) {
+                let gaps = phase.frames.windows(2).map(|f| f[1] - f[0]).collect();
+                let busy = phase.work.iter().sum::<Duration>().as_secs_f64();
+                println!(
+                    "{name:24} frames {:4}  work {}  gap {}  delay {}  busy {:3.0}%",
+                    phase.frames.len(),
+                    spread(std::mem::take(&mut phase.work)),
+                    spread(gaps),
+                    spread(std::mem::take(&mut phase.delays)),
+                    busy / (REPORT * *count as u32).as_secs_f64() * 100.0
+                );
+            }
+        });
+        let mut memory = PROCESS_MEMORY_COUNTERS_EX::default();
+        let size = size_of_val(&memory) as u32;
+        let counters = (&raw mut memory).cast::<PROCESS_MEMORY_COUNTERS>();
+        unsafe { GetProcessMemoryInfo(GetCurrentProcess(), counters, size) }.unwrap();
+        println!(
+            "memory: most in use {:.1} MB, most committed {:.1} MB, page faults {}",
+            memory.PeakWorkingSetSize as f64 / 1e6,
+            memory.PeakPagefileUsage as f64 / 1e6,
+            memory.PageFaultCount
+        );
+    }
+
+    fn spread(mut times: Vec<Duration>) -> String {
+        times.sort();
+        let at = |share: f64| {
+            let time = times.get((times.len().max(1) - 1) * (share * 100.0) as usize / 100);
+            time.map_or(0.0, |t| t.as_secs_f64() * 1000.0)
+        };
+        format!("{:5.1} /{:5.1} /{:5.1}", at(0.5), at(0.95), at(1.0))
+    }
+}
