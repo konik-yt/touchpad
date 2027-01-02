@@ -144,15 +144,13 @@ pub struct View {
     /// One for each program in `config`.
     entries: Vec<Entry>,
     drag: Option<Drag>,
-    /// Cached backdrop canvas: at most one full-window canvas is kept at a time.
-    cache: Option<Cache>,
-}
-
-enum Cache {
     /// The window and the pad without any controls.
-    Empty(Canvas),
-    /// Everything except the dots, lights and labels, kept only while animating.
-    Still(Canvas),
+    empty: Option<Canvas>,
+    /// Everything except the dots, lights and labels.
+    still: Option<Canvas>,
+    /// The last picture. The next one reuses its memory, because Windows is slow
+    /// to hand out a new bitmap of this size for every frame.
+    frame: Option<Canvas>,
 }
 
 /// A program in the row, with what it takes to draw it.
@@ -266,7 +264,9 @@ impl View {
             pad,
             entries: Vec::new(),
             drag: None,
-            cache: None,
+            empty: None,
+            still: None,
+            frame: None,
         };
         view.refresh();
         view
@@ -274,15 +274,13 @@ impl View {
 
     /// Call this after a change to anything except the touches.
     pub fn changed(&mut self) {
-        if matches!(self.cache, Some(Cache::Still(_))) {
-            self.cache = None;
-        }
+        self.still = None;
     }
 
     /// Call this after a change of the size or the theme, and to free the memory
     /// while the window is in the background.
     pub fn restyled(&mut self) {
-        self.cache = None;
+        (self.empty, self.still, self.frame) = (None, None, None);
     }
 
     /// Returns whether the picture changes. A touchpad keeps reporting a finger
@@ -896,38 +894,21 @@ impl View {
         if self.light { &LIGHT } else { &DARK }
     }
 
-    pub fn draw(&mut self, scale: f32) -> Canvas {
-        self.draw_frame(scale, false)
-    }
-
-    /// Draws an animation frame, caching the static controls in place of the
-    /// empty backdrop so at most one full-window canvas is cached.
-    pub fn draw_animating(&mut self, scale: f32) -> Canvas {
-        self.draw_frame(scale, true)
-    }
-
-    fn draw_frame(&mut self, scale: f32, animating: bool) -> Canvas {
-        let mut canvas = if animating {
-            if !matches!(self.cache, Some(Cache::Still(_))) {
-                let base = match self.cache.take() {
-                    Some(Cache::Empty(empty)) => empty,
-                    _ => self.draw_empty(scale),
-                };
-                self.cache = Some(Cache::Still(self.paint_controls(base, scale)));
+    pub fn draw(&mut self, scale: f32) -> &Canvas {
+        if self.still.is_none() {
+            let empty = self.empty.take().unwrap_or_else(|| self.draw_empty(scale));
+            self.still = Some(self.paint_controls(copy(&empty), scale));
+            self.empty = Some(empty);
+        }
+        let still = self.still.as_ref().unwrap();
+        // The numbers differ if Windows had no memory for one of them.
+        let fits = |frame: &Canvas| frame.pixels().len() == still.pixels().len();
+        let mut canvas = match self.frame.take().filter(fits) {
+            Some(mut frame) => {
+                frame.pixels_mut().copy_from_slice(still.pixels());
+                frame
             }
-            let Some(Cache::Still(still)) = &self.cache else {
-                unreachable!();
-            };
-            copy(still)
-        } else {
-            if !matches!(self.cache, Some(Cache::Empty(_))) {
-                self.cache = None;
-                self.cache = Some(Cache::Empty(self.draw_empty(scale)));
-            }
-            let Some(Cache::Empty(empty)) = &self.cache else {
-                unreachable!();
-            };
-            self.paint_controls(copy(empty), scale)
+            None => copy(still),
         };
         let colors = self.colors();
         let shown = Shown {
@@ -950,7 +931,7 @@ impl View {
             painter.fill(place, 8.0, c.text);
             painter.text(name, FONT, 11.5, Align::Center, place, c.on_text);
         }
-        painter.canvas
+        self.frame.insert(painter.canvas)
     }
 
     fn draw_empty(&mut self, scale: f32) -> Canvas {
@@ -2666,6 +2647,7 @@ mod tests {
             let first = begin.elapsed();
             let begin = std::time::Instant::now();
             for _ in 0..20 {
+                view.changed();
                 view.draw(scale);
             }
             println!("{name}: first {first:?}, then {:?}", begin.elapsed() / 20);
