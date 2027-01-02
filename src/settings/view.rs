@@ -150,15 +150,13 @@ pub struct View {
     /// One for each program in `config`.
     entries: Vec<Entry>,
     drag: Option<Drag>,
-    /// Cached backdrop canvas: at most one full-window canvas is kept at a time.
-    cache: Option<Cache>,
-}
-
-enum Cache {
     /// The window and the pad without any controls.
-    Empty(Canvas),
-    /// Everything except the dots, lights and labels, kept only while animating.
-    Still(Canvas),
+    empty: Option<Canvas>,
+    /// Everything except the dots, lights and labels.
+    still: Option<Canvas>,
+    /// The last picture. The next one reuses its memory, because Windows is slow
+    /// to hand out a new bitmap of this size for every frame.
+    frame: Option<Canvas>,
 }
 
 /// A program in the row, with what it takes to draw it.
@@ -277,32 +275,50 @@ impl View {
             pad,
             entries: Vec::new(),
             drag: None,
-            cache: None,
+            empty: None,
+            still: None,
+            frame: None,
         };
         view.refresh();
         view
     }
 
+    /// How many window-sized bitmaps are in memory.
+    #[cfg(test)]
+    pub fn kept(&self) -> usize {
+        [&self.empty, &self.still, &self.frame]
+            .into_iter()
+            .flatten()
+            .count()
+    }
+
     /// Call this after a change to anything except the touches.
     pub fn changed(&mut self) {
-        if matches!(self.cache, Some(Cache::Still(_))) {
-            self.cache = None;
-        }
+        self.still = None;
     }
 
     /// Call this after a change of the size or the theme, and to free the memory
     /// while the window is in the background.
     pub fn restyled(&mut self) {
-        self.cache = None;
+        (self.empty, self.still, self.frame) = (None, None, None);
     }
 
-    pub fn touch(&mut self, pad: (f64, f64), contacts: &[Contact]) {
-        if !self.pad.is_size(pad.0, pad.1) {
+    /// Frees what only makes the next frame faster. The backdrop stays, because
+    /// it is slow to draw.
+    pub fn trim(&mut self) {
+        (self.still, self.frame) = (None, None);
+    }
+
+    /// Returns whether the picture changes. A touchpad keeps reporting a finger
+    /// that rests.
+    pub fn touch(&mut self, pad: (f64, f64), contacts: &[Contact]) -> bool {
+        let resized = !self.pad.is_size(pad.0, pad.1);
+        if resized {
             self.pad = Pad::new(pad, &self.widths());
             self.pad.set_corner_widths(self.config.corner_widths);
             self.restyled();
         }
-        self.pad.touch(contacts);
+        self.pad.touch(contacts) || resized
     }
 
     /// Returns whether anything still moves.
@@ -311,9 +327,9 @@ impl View {
         self.pad.step(&self.widths(), seconds, animate)
     }
 
-    /// Whether a change of a width has started a movement.
-    pub fn is_resizing(&self) -> bool {
-        self.pad.is_resizing(&self.widths())
+    /// Whether the pad may have to move after a change of the settings.
+    pub fn needs_frames(&self) -> bool {
+        self.pad.is_touched() || self.pad.is_resizing(&self.widths())
     }
 
     /// The edge that the Slide page is about. A corner has no Slide page.
@@ -1110,38 +1126,23 @@ impl View {
         if self.light { &LIGHT } else { &DARK }
     }
 
-    pub fn draw(&mut self, scale: f32) -> Canvas {
-        self.draw_frame(scale, false)
-    }
-
-    /// Draws an animation frame, caching the static controls in place of the
-    /// empty backdrop so at most one full-window canvas is cached.
-    pub fn draw_animating(&mut self, scale: f32) -> Canvas {
-        self.draw_frame(scale, true)
-    }
-
-    fn draw_frame(&mut self, scale: f32, animating: bool) -> Canvas {
-        let mut canvas = if animating {
-            if !matches!(self.cache, Some(Cache::Still(_))) {
-                let base = match self.cache.take() {
-                    Some(Cache::Empty(empty)) => empty,
-                    _ => self.draw_empty(scale),
-                };
-                self.cache = Some(Cache::Still(self.paint_controls(base, scale)));
+    /// Returns `None` if Windows has no memory for a bitmap. Nothing without
+    /// pixels is kept, so the next call tries again.
+    pub fn draw(&mut self, scale: f32) -> Option<&Canvas> {
+        if self.still.is_none() {
+            if self.empty.is_none() {
+                self.empty = self.draw_empty(scale);
             }
-            let Some(Cache::Still(still)) = &self.cache else {
-                unreachable!();
-            };
-            copy(still)
-        } else {
-            if !matches!(self.cache, Some(Cache::Empty(_))) {
-                self.cache = None;
-                self.cache = Some(Cache::Empty(self.draw_empty(scale)));
+            let base = copy(self.empty.as_ref()?)?;
+            self.still = Some(self.paint_controls(base, scale));
+        }
+        let still = self.still.as_ref()?;
+        let mut canvas = match self.frame.take() {
+            Some(mut frame) => {
+                frame.pixels_mut().copy_from_slice(still.pixels());
+                frame
             }
-            let Some(Cache::Empty(empty)) = &self.cache else {
-                unreachable!();
-            };
-            self.paint_controls(copy(empty), scale)
+            None => copy(still)?,
         };
         let colors = self.colors();
         let shown = Shown {
@@ -1164,13 +1165,16 @@ impl View {
             painter.fill(place, 8.0, c.text);
             painter.text(name, FONT, 11.5, Align::Center, place, c.on_text);
         }
-        painter.canvas
+        Some(self.frame.insert(painter.canvas))
     }
 
-    fn draw_empty(&mut self, scale: f32) -> Canvas {
+    fn draw_empty(&mut self, scale: f32) -> Option<Canvas> {
         let colors = self.colors();
         let size = |length: f32| ((length + 2.0 * MARGIN) * scale).round() as i32;
         let mut canvas = Canvas::new(size(WIDTH), size(HEIGHT));
+        if canvas.pixels().is_empty() {
+            return None;
+        }
         draw_window_shadow(&mut canvas, scale);
         let mut p = Painter {
             canvas,
@@ -1186,7 +1190,7 @@ impl View {
             .draw_still(&mut p.canvas, scale, MARGIN, &colors.pad);
         let title = rect(22.0, 10.0, 200.0, 32.0);
         p.text("touchpad", BOLD, 16.0, Align::Left, title, colors.text);
-        p.canvas
+        Some(p.canvas)
     }
 
     fn paint_controls(&mut self, canvas: Canvas, scale: f32) -> Canvas {
@@ -1739,8 +1743,10 @@ fn widths(config: &Config, app: Option<usize>) -> Widths {
     })
 }
 
-fn copy(from: &Canvas) -> Canvas {
-    Canvas::from_pixels(from.width, from.height, from.pixels())
+/// Returns `None` if Windows has no memory for the copy.
+fn copy(from: &Canvas) -> Option<Canvas> {
+    let copy = Canvas::from_pixels(from.width, from.height, from.pixels());
+    (!copy.pixels().is_empty()).then_some(copy)
 }
 
 /// The name of a program. Without one of its own, it is the product without
@@ -2917,6 +2923,79 @@ mod tests {
         assert_eq!(asked, ["program0.exe", "program1.exe", "new.exe"]);
     }
 
+    #[test]
+    fn a_picture_with_kept_parts_is_the_same_as_a_new_one() {
+        let finger = |x, y| Contact { id: 0, x, y };
+        for (light, scale) in [(false, 1.0), (true, 1.5)] {
+            let mut view = view();
+            view.light = light;
+            let mut check = |change: &dyn Fn(&mut View)| {
+                change(&mut view);
+                let kept = view.draw(scale).unwrap().pixels().to_vec();
+                view.restyled();
+                assert!(view.draw(scale).unwrap().pixels() == kept);
+            };
+            check(&|_| {});
+            check(&|view| {
+                view.touch((117.0, 72.0), &[finger(60.0, 30.0)]);
+                view.step(0.016, true);
+            });
+            check(&|view| {
+                view.hover = Some(Id::General);
+                view.changed();
+            });
+            check(&|view| {
+                view.touch((117.0, 72.0), &[finger(4.0, 36.0)]);
+                while view.step(0.016, true) {}
+                assert!(view.pad.is_lit(Edge::Left));
+            });
+            // Two wide bars that overlap, in the middle of the movement and after it.
+            check(&|view| {
+                view.config.left.width_mm = 30.0;
+                view.config.bottom.width_mm = 30.0;
+                view.changed();
+                view.step(0.016, true);
+            });
+            check(&|view| while view.step(0.016, true) {});
+            check(&|view| {
+                view.touch((117.0, 72.0), &[]);
+                while view.step(0.016, true) {}
+            });
+        }
+    }
+
+    #[test]
+    fn a_resting_finger_lights_an_edge_that_is_switched_on() {
+        let mut view = view();
+        view.touch(
+            (117.0, 72.0),
+            &[Contact {
+                id: 0,
+                x: 4.0,
+                y: 36.0,
+            }],
+        );
+        while view.step(0.016, true) {}
+        for (action, lit) in [(Action::Off, false), (Action::Volume, true)] {
+            view.config.left.action = action;
+            view.changed();
+            // The finger rests, so no report starts the frames.
+            if view.needs_frames() {
+                while view.step(0.016, true) {}
+            }
+            assert_eq!(view.pad.is_lit(Edge::Left), lit);
+        }
+    }
+
+    #[test]
+    fn a_bitmap_without_memory_is_not_kept() {
+        let mut view = view();
+        // Windows refuses a bitmap without a size, like one it has no memory for.
+        assert!(view.draw(0.0).is_none());
+        assert!(view.empty.is_none() && view.still.is_none() && view.frame.is_none());
+        assert!(view.draw(1.0).is_some());
+    }
+
     /// Windows in many states, each with a name and a scale.
     fn examples() -> Vec<(&'static str, View, f32)> {
         crate::fonts::add();
@@ -3101,7 +3180,7 @@ mod tests {
     #[ignore = "writes files"]
     fn preview() {
         for (name, mut view, scale) in examples() {
-            view.draw(scale).save_preview(name);
+            view.draw(scale).unwrap().save_preview(name);
         }
     }
 
@@ -3116,6 +3195,7 @@ mod tests {
             let first = begin.elapsed();
             let begin = std::time::Instant::now();
             for _ in 0..20 {
+                view.changed();
                 view.draw(scale);
             }
             println!("{name}: first {first:?}, then {:?}", begin.elapsed() / 20);

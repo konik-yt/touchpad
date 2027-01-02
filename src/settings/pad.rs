@@ -42,6 +42,10 @@ const BAR_END: f32 = 11.0;
 const CORNER_GAP: f32 = 3.0;
 const LIGHT_REACH: f32 = 16.0;
 const HALO: f32 = 5.0;
+/// How far from a bar its groove and soft edge reach.
+const RIM: f32 = 1.5;
+/// How much wider the groove is than the bar.
+const GROOVE: f32 = 0.6;
 /// How far the middle of a corner spot is from both sides, and its radius.
 const SPOT_INSET: f32 = 4.5;
 const SPOT_RADIUS: f32 = 3.0;
@@ -118,7 +122,13 @@ impl Bar {
     fn distance(&self, (x, y): Point) -> f32 {
         let dx = (x - self.middle.0).abs() - self.half.0 + self.radius;
         let dy = (y - self.middle.1).abs() - self.half.1 + self.radius;
-        dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - self.radius
+        // Only a round corner needs the slow `hypot`.
+        let outside = if dx > 0.0 && dy > 0.0 {
+            dx.hypot(dy)
+        } else {
+            dx.max(dy).max(0.0)
+        };
+        outside + dx.max(dy).min(0.0) - self.radius
     }
 
     fn along(&self, (x, y): Point) -> f32 {
@@ -449,8 +459,17 @@ impl Pad {
         self.lit[edge as usize] > 0.4
     }
 
-    pub fn touch(&mut self, contacts: &[Contact]) {
-        self.touches = contacts.iter().map(|c| (c.x as f32, c.y as f32)).collect();
+    /// Returns whether a finger is somewhere else than before.
+    pub fn touch(&mut self, contacts: &[Contact]) -> bool {
+        let touches = contacts.iter().map(|c| (c.x as f32, c.y as f32)).collect();
+        let changed = self.touches != touches;
+        self.touches = touches;
+        changed
+    }
+
+    /// A finger that rests can belong to another strip after a change.
+    pub fn is_touched(&self) -> bool {
+        !self.touches.is_empty()
     }
 
     /// Whether the lights still have to follow a change of the widths.
@@ -623,7 +642,8 @@ impl Pad {
                 light,
                 groove: rgb(colors.groove),
             };
-            let (x, y) = (bar.half.0 + HALO, bar.half.1 + HALO);
+            let around = if lit > 0.0 { HALO } else { RIM };
+            let (x, y) = (bar.half.0 + around, bar.half.1 + around);
             let corners = [(-x, -y), (x, -y), (x, y), (-x, y)]
                 .map(|(x, y)| to_pixels(self.project(bar.middle.0 + x, bar.middle.1 + y, 0.0)));
             let under = if on { &drawn[..] } else { &[] };
@@ -650,7 +670,7 @@ impl Pad {
                 light,
                 groove: rgb(colors.groove),
             };
-            let reach = bar.half.0.max(SPOT_RADIUS) + HALO;
+            let reach = bar.half.0.max(SPOT_RADIUS) + RIM;
             let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(x, y)| {
                 let (x, y) = (bar.middle.0 + x * reach, bar.middle.1 + y * reach);
                 to_pixels(self.project(x, y, 0.0))
@@ -774,6 +794,20 @@ fn blend(pixel: &mut u32, color: Rgb, alpha: f32) {
     *pixel = 0xFF << 24 | r << 16 | g << 8 | b;
 }
 
+/// The pixels of a row that can be inside a shape with four straight sides. The
+/// bars are slanted, so this is a small part of the box around one.
+fn row(corners: &[Point; 4], y: f32, limit: usize) -> std::ops::Range<usize> {
+    let (mut low, mut high) = (f32::MAX, f32::MIN);
+    for (i, a) in corners.iter().enumerate() {
+        let b = corners[(i + 1) % 4];
+        if (a.1 <= y) != (b.1 <= y) {
+            let x = a.0 + (b.0 - a.0) * (y - a.1) / (b.1 - a.1);
+            (low, high) = (low.min(x), high.max(x));
+        }
+    }
+    (low - 1.0).max(0.0) as usize..((high + 2.0).max(0.0) as usize).min(limit)
+}
+
 struct Raster<'a> {
     pixels: &'a mut [u32],
     width: usize,
@@ -845,13 +879,32 @@ impl Raster<'_> {
         to_pad: &Matrix,
     ) {
         let height = self.pixels.len() / self.width;
+        // Deeper in the bar than this, a pixel cannot reach its edge. The far
+        // pixels are the largest, and the distance grows no faster than the place
+        // moves.
+        let inside = corners
+            .map(|(x, y)| {
+                let at = to_pad.apply((x, y));
+                let moved = |to: Point| (to.0 - at.0).hypot(to.1 - at.1);
+                moved(to_pad.apply((x + 1.0, y))).max(moved(to_pad.apply((x, y + 1.0))))
+            })
+            .into_iter()
+            .fold(0.0, f32::max);
+        let apart = |a: f32, b: f32, halves: f32| (a - b).abs() - halves > RIM + inside;
+        let under: Vec<_> = under
+            .iter()
+            .filter(|other| {
+                !apart(bar.middle.0, other.middle.0, bar.half.0 + other.half.0)
+                    && !apart(bar.middle.1, other.middle.1, bar.half.1 + other.half.1)
+            })
+            .collect();
         let range = |values: [f32; 4], limit: usize| {
             let low = values.into_iter().fold(f32::MAX, f32::min).max(0.0);
             let high = values.into_iter().fold(0.0, f32::max);
             low as usize..(high as usize + 1).min(limit)
         };
         for y in range(corners.map(|c| c.1), height) {
-            for x in range(corners.map(|c| c.0), self.width) {
+            for x in row(&corners, y as f32 + 0.5, self.width) {
                 let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
                 let place = to_pad.apply((px, py));
                 let distance = bar.distance(place);
@@ -863,13 +916,18 @@ impl Raster<'_> {
                     let near = 1.0 - distance / HALO;
                     blend(pixel, look.light, near * near * 0.5 * look.lit);
                 }
-                if distance > 1.5 {
+                if distance > RIM.min(GROOVE + inside) {
                     continue;
                 }
-                // How much the distance changes from this pixel to the next.
-                let right = bar.distance(to_pad.apply((px + 1.0, py))) - distance;
-                let below = bar.distance(to_pad.apply((px, py + 1.0))) - distance;
-                let step = right.hypot(below).max(0.01);
+                let step = if distance < -inside && under.is_empty() {
+                    // Any step gives full cover here.
+                    0.01
+                } else {
+                    // How much the distance changes from this pixel to the next.
+                    let right = bar.distance(to_pad.apply((px + 1.0, py))) - distance;
+                    let below = bar.distance(to_pad.apply((px, py + 1.0))) - distance;
+                    right.hypot(below).max(0.01)
+                };
                 let cover = |distance: f32| (0.5 - distance / step).clamp(0.0, 1.0);
                 // In the shared area, every second 3 mm diagonal stripe stays skipped.
                 let shared = under
@@ -889,14 +947,18 @@ impl Raster<'_> {
                 }
                 let mut over = *pixel;
                 if look.has_groove {
-                    blend(&mut over, look.groove, cover(distance - 0.6));
+                    blend(&mut over, look.groove, cover(distance - GROOVE));
                 }
                 let from_spot = (bar.along(place) - look.spot).abs() / LIGHT_REACH;
                 let near = look.lit * ((1.0 - from_spot) / 0.7).clamp(0.0, 1.0);
                 let color = mix(look.line, look.light, near);
                 let alpha = look.idle + (1.0 - look.idle) * near;
                 blend(&mut over, color, alpha * cover(distance));
-                blend(pixel, rgb(over), show);
+                if show == 1.0 {
+                    *pixel = over;
+                } else {
+                    blend(pixel, rgb(over), show);
+                }
             }
         }
     }
@@ -953,6 +1015,16 @@ mod tests {
         pad.touch(&[]);
         settle(&mut pad, &WIDTHS);
         assert!(pad.dots.iter().all(|d| d.height == 0.0));
+    }
+
+    #[test]
+    fn a_finger_that_rests_changes_nothing() {
+        let mut pad = Pad::new((117.0, 72.0), &WIDTHS);
+        assert!(!pad.touch(&[]));
+        assert!(pad.touch(&[touch(60.0, 30.0)]));
+        assert!(!pad.touch(&[touch(60.0, 30.0)]));
+        assert!(pad.touch(&[touch(60.5, 30.0)]));
+        assert!(pad.touch(&[]));
     }
 
     #[test]
