@@ -145,7 +145,6 @@ pub struct View {
     /// The shortcut field that waits for a key press.
     pub capturing: Option<Id>,
     pub problem: Option<String>,
-    pub light: bool,
     pad: Pad,
     /// One for each program in `config`.
     entries: Vec<Entry>,
@@ -206,28 +205,6 @@ struct Colors {
     pad: PadColors,
 }
 
-const LIGHT: Colors = Colors {
-    window: 0xFF_E4_E7_EA,
-    text: 0xFF_1A_1D_20,
-    dim: 0xFF_55_5C_63,
-    control: 0xFF_D3_D8_DC,
-    hover: 0xFF_C5_CB_D0,
-    on_text: 0xFF_FF_FF_FF,
-    touched: 0xFF_00_7A_3D,
-    problem: 0xFF_A8_1C_1C,
-    pad: PadColors {
-        top_far: 0xFF_EE_F0_F2,
-        top_near: 0xFF_FF_FF_FF,
-        side: 0xFF_B4_BB_C2,
-        rim: 0xFF_FF_FF_FF,
-        groove: 0xFF_CD_D3_D8,
-        dot: 0xFF_A8_AF_B6,
-        line: 0xFF_46_4E_56,
-        light: 0xFF_00_B0_5A,
-        shadow: 0.3,
-    },
-};
-
 const DARK: Colors = Colors {
     window: 0xFF_25_28_2C,
     text: 0xFF_F3_F5_F6,
@@ -256,7 +233,7 @@ fn contains(r: Rect, x: f32, y: f32) -> bool {
 
 impl View {
     /// `pad` is the size of the touchpad in millimetres.
-    pub fn new(config: Config, pad: (f64, f64), light: bool) -> Self {
+    pub fn new(config: Config, pad: (f64, f64)) -> Self {
         let mut pad = Pad::new(pad, &widths(&config, None));
         pad.set_corner_widths(config.corner_widths);
         let mut view = Self {
@@ -271,7 +248,6 @@ impl View {
             show_focus: false,
             capturing: None,
             problem: None,
-            light,
             pad,
             entries: Vec::new(),
             drag: None,
@@ -297,7 +273,7 @@ impl View {
         self.still = None;
     }
 
-    /// Call this after a change of the size or the theme, and to free the memory
+    /// Call this after a change of the size, and to free the memory
     /// while the window is in the background.
     pub fn restyled(&mut self) {
         (self.empty, self.still, self.frame) = (None, None, None);
@@ -1122,10 +1098,6 @@ impl View {
         choices[(now + step) % choices.len()]
     }
 
-    fn colors(&self) -> &'static Colors {
-        if self.light { &LIGHT } else { &DARK }
-    }
-
     /// Returns `None` if Windows has no memory for a bitmap. Nothing without
     /// pixels is kept, so the next call tries again.
     pub fn draw(&mut self, scale: f32) -> Option<&Canvas> {
@@ -1144,7 +1116,7 @@ impl View {
             }
             None => copy(still)?,
         };
-        let colors = self.colors();
+        let colors = &DARK;
         let shown = Shown {
             widths: self.widths(),
             taps: self.corner_taps(),
@@ -1169,7 +1141,7 @@ impl View {
     }
 
     fn draw_empty(&mut self, scale: f32) -> Option<Canvas> {
-        let colors = self.colors();
+        let colors = &DARK;
         let size = |length: f32| ((length + 2.0 * MARGIN) * scale).round() as i32;
         let mut canvas = Canvas::new(size(WIDTH), size(HEIGHT));
         if canvas.pixels().is_empty() {
@@ -1184,8 +1156,7 @@ impl View {
         let window = rect(0.0, 0.0, WIDTH, HEIGHT);
         p.fill(window, CORNER, colors.window);
         let rim = rect(0.5, 0.5, WIDTH - 1.0, HEIGHT - 1.0);
-        let strength = if self.light { 0x90 } else { 0x16 };
-        p.outline(rim, CORNER, 1.0, strength << 24 | 0xFF_FF_FF);
+        p.outline(rim, CORNER, 1.0, 0x16_FF_FF_FF);
         self.pad
             .draw_still(&mut p.canvas, scale, MARGIN, &colors.pad);
         let title = rect(22.0, 10.0, 200.0, 32.0);
@@ -1194,7 +1165,7 @@ impl View {
     }
 
     fn paint_controls(&mut self, canvas: Canvas, scale: f32) -> Canvas {
-        let colors = self.colors();
+        let colors = &DARK;
         let mut p = Painter {
             canvas,
             scale,
@@ -2050,7 +2021,7 @@ mod tests {
 
     fn view() -> View {
         crate::fonts::add();
-        View::new(Config::default(), PAD, true)
+        View::new(Config::default(), PAD)
     }
 
     /// A normal setup and `count` programs that each have a name and a product.
@@ -2069,7 +2040,7 @@ mod tests {
 
     fn view_with(config: Config) -> View {
         crate::fonts::add();
-        View::new(config, PAD, true)
+        View::new(config, PAD)
     }
 
     fn change(action: Action) -> EdgeChange {
@@ -2156,7 +2127,7 @@ mod tests {
         let mut config = Config::default();
         config.corner_widths = [30; 4];
         for size in PADS {
-            let view = View::new(config.clone(), size, true);
+            let view = View::new(config.clone(), size);
             for corner in CORNERS {
                 let spot = Spot::Corner(corner);
                 assert!(view.label(spot).is_none());
@@ -2179,7 +2150,7 @@ mod tests {
     #[test]
     fn labels_do_not_cover_each_other_on_any_pad() {
         for size in PADS {
-            let mut view = View::new(every_label(), size, true);
+            let mut view = View::new(every_label(), size);
             view.select(Some(0));
             let places = SPOTS.map(|spot| space(view.label(spot).unwrap().0));
             for (i, &a) in places.iter().enumerate() {
@@ -2199,7 +2170,7 @@ mod tests {
     #[test]
     fn labels_stay_clear_of_the_row_and_the_status_line() {
         for size in PADS {
-            let mut view = View::new(every_label(), size, true);
+            let mut view = View::new(every_label(), size);
             view.select(Some(0));
             for spot in SPOTS {
                 let place = space(view.label(spot).unwrap().0);
@@ -2926,9 +2897,8 @@ mod tests {
     #[test]
     fn a_picture_with_kept_parts_is_the_same_as_a_new_one() {
         let finger = |x, y| Contact { id: 0, x, y };
-        for (light, scale) in [(false, 1.0), (true, 1.5)] {
+        for scale in [1.0, 1.5] {
             let mut view = view();
-            view.light = light;
             let mut check = |change: &dyn Fn(&mut View)| {
                 change(&mut view);
                 let kept = view.draw(scale).unwrap().pixels().to_vec();
@@ -3003,21 +2973,16 @@ mod tests {
             view.touch((117.0, 72.0), &[Contact { id: 0, x, y }]);
             while view.step(0.016, true) {}
         };
-        let light = |dark: bool| {
-            let mut view = view();
-            view.light = !dark;
-            view
-        };
-        let idle = light(true);
-        let mut dots = light(true);
+        let idle = view();
+        let mut dots = view();
         press(&mut dots, 55.0, 34.0);
-        let mut strip = light(true);
+        let mut strip = view();
         strip.spot = Spot::Edge(Edge::Right);
         press(&mut strip, 113.0, 30.0);
-        let mut bright = light(false);
-        bright.general = true;
-        press(&mut bright, 40.0, 40.0);
-        let mut keys = light(false);
+        let mut general = view();
+        general.general = true;
+        press(&mut general, 40.0, 40.0);
+        let mut keys = view();
         keys.spot = Spot::Edge(Edge::Bottom);
         keys.config.right.action = Action::Off;
         keys.config.bottom = EdgeSettings {
@@ -3031,7 +2996,7 @@ mod tests {
         keys.focus = Id::Width;
         keys.problem = Some("The settings file was edited and has a mistake.".into());
         press(&mut keys, 60.0, 68.0);
-        let mut widths = light(true);
+        let mut widths = view();
         widths.spot = Spot::Edge(Edge::Right);
         widths.config.left.width_mm = 3.0;
         widths.config.right.width_mm = 24.0;
@@ -3039,9 +3004,9 @@ mod tests {
         widths.config.bottom.action = Action::Scroll;
         widths.config.bottom.reversed = true;
         while widths.step(0.016, true) {}
-        let mut off = light(false);
+        let mut off = view();
         off.config.left.action = Action::Off;
-        let mut wide = light(true);
+        let mut wide = view();
         wide.spot = Spot::Edge(Edge::Bottom);
         wide.config.right.width_mm = 23.0;
         wide.config.bottom.width_mm = 23.0;
@@ -3071,54 +3036,54 @@ mod tests {
             program("System32/magnify.exe", "Magnifier"),
             program("System32/osk.exe", "On-Screen Keyboard"),
         ];
-        let with_programs = |count: usize, dark: bool| {
+        let with_programs = |count: usize| {
             let mut config = Config::default();
             config.apps = programs[..count]
                 .iter()
                 .map(|(app, _)| app.clone())
                 .collect();
-            let mut view = View::new(config, (117.0, 72.0), !dark);
+            let mut view = View::new(config, (117.0, 72.0));
             view.load_icons(|app| {
                 let path = programs.iter().find(|(a, _)| a.program == app.program);
                 super::super::programs::extract(&path.unwrap().1)
             });
             view
         };
-        let mut app = with_programs(4, true);
+        let mut app = with_programs(4);
         app.select(Some(1));
         app.spot = Spot::Edge(Edge::Bottom);
         app.set(change(Action::Zoom));
         app.hover = Some(Id::App(Some(2)));
         while app.step(0.016, true) {}
-        let mut same = with_programs(4, false);
+        let mut same = with_programs(4);
         same.select(Some(0));
         same.spot = Spot::Edge(Edge::Right);
         while same.step(0.016, true) {}
-        let mut gestures_off = with_programs(4, true);
+        let mut gestures_off = with_programs(4);
         gestures_off.select(Some(3));
         gestures_off.config.apps[3].gestures = false;
         gestures_off.config.apps[3].left = change(Action::Track);
         gestures_off.problem = Some("The settings were not saved: Access is denied.".into());
         while gestures_off.step(0.016, true) {}
-        let mut many = with_programs(12, true);
+        let mut many = with_programs(12);
         many.select(Some(7));
         many.spot = Spot::Edge(Edge::Top);
         many.set(change(Action::Scroll));
         many.set(width(20.0));
         while many.step(0.016, true) {}
-        let mut many_light = with_programs(12, false);
-        many_light.select(Some(0));
-        many_light.config.apps[0].product = Some("A very long product name that cannot fit".into());
-        many_light.refresh();
-        many_light.show_focus = true;
-        many_light.focus = Id::App(Some(0));
-        while many_light.step(0.016, true) {}
-        let mut tap = light(true);
+        let mut many_long = with_programs(12);
+        many_long.select(Some(0));
+        many_long.config.apps[0].product = Some("A very long product name that cannot fit".into());
+        many_long.refresh();
+        many_long.show_focus = true;
+        many_long.focus = Id::App(Some(0));
+        while many_long.step(0.016, true) {}
+        let mut tap = view();
         tap.config.set_tap(None, LEFT, Some(TapAction::Mute));
         tap.open_page(Page::Tap);
         press(&mut tap, 3.0, 36.0);
         press(&mut tap, 3.0, 36.0);
-        let mut corner = light(false);
+        let mut corner = view();
         corner
             .config
             .set_tap(None, TOP_RIGHT, Some(TapAction::PlayPause));
@@ -3135,23 +3100,19 @@ mod tests {
         }
         corner.select_spot(TOP_RIGHT);
         while corner.step(0.016, true) {}
-        let mut tap_app = with_programs(4, true);
+        let mut tap_app = with_programs(4);
         tap_app.select(Some(1));
         tap_app.select_spot(BOTTOM_LEFT);
         tap_app.choose_tap(Tile::Shortcut);
         tap_app.record(Id::TapKeys, shortcut("Ctrl+Shift+Tab"));
         while tap_app.step(0.016, true) {}
-        let mut tap_off = light(true);
+        let mut tap_off = view();
         tap_off.select_spot(Spot::Corner(Corner::TopLeft));
         tap_off.hover = Some(Id::Tap(Tile::Mute));
-        let mut windows_dark = light(true);
-        windows_dark.spot = Spot::Edge(Edge::Top);
-        windows_dark.config.top.action = Action::Windows;
-        while windows_dark.step(0.016, true) {}
-        let mut windows_light = light(false);
-        windows_light.spot = Spot::Edge(Edge::Top);
-        windows_light.config.top.action = Action::Windows;
-        while windows_light.step(0.016, true) {}
+        let mut windows = view();
+        windows.spot = Spot::Edge(Edge::Top);
+        windows.config.top.action = Action::Windows;
+        while windows.step(0.016, true) {}
         vec![
             ("window-widths", widths, 1.0),
             ("window-off", off, 1.0),
@@ -3159,19 +3120,18 @@ mod tests {
             ("window-idle", idle, 1.0),
             ("window-dots", dots, 1.5),
             ("window-strip", strip, 1.0),
-            ("window-general", bright, 1.0),
+            ("window-general", general, 1.0),
             ("window-keys", keys, 1.0),
             ("window-app", app, 1.0),
             ("window-app-same", same, 1.0),
             ("window-app-off", gestures_off, 1.0),
             ("window-many", many, 1.0),
-            ("window-many-light", many_light, 1.5),
+            ("window-many-long", many_long, 1.5),
             ("window-tap", tap, 1.0),
             ("window-corner", corner, 1.0),
             ("window-tap-app", tap_app, 1.0),
             ("window-tap-off", tap_off, 1.0),
-            ("window-windows-dark", windows_dark, 1.0),
-            ("window-windows-light", windows_light, 1.0),
+            ("window-windows", windows, 1.0),
         ]
     }
 

@@ -83,7 +83,7 @@ pub fn run(mut splash: Option<Splash>) -> Result<()> {
     fonts::add();
     let pads = touchpad::connected();
     let size = pads.first().map(|pad| (pad.width(), pad.height()));
-    let mut view = View::new(config, size.unwrap_or((117.0, 72.0)), false);
+    let mut view = View::new(config, size.unwrap_or((117.0, 72.0)));
     view.load_icons(programs::icon);
     STATE.set(Some(State {
         view,
@@ -996,7 +996,7 @@ mod tests {
         let count = COUNT.fetch_add(1, Ordering::Relaxed);
         let file = format!("touchpad-test-{}-{count}.toml", std::process::id());
         State {
-            view: View::new(Config::default(), (117.0, 72.0), false),
+            view: View::new(Config::default(), (117.0, 72.0)),
             file: ConfigFile::at(std::env::temp_dir().join(file)).unwrap(),
             pads: Vec::new(),
             scale: 1.0,
