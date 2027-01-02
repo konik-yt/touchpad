@@ -336,16 +336,8 @@ fn update(window: HWND, changed: Option<bool>) -> LRESULT {
 
 /// Draws the window. Windows keeps the picture, so this runs only on changes.
 fn render(window: HWND) {
-    let canvas = with_state(|s| {
-        if s.last_frame.is_some() {
-            s.view.draw_animating(s.scale)
-        } else {
-            s.view.draw(s.scale)
-        }
-    });
-    if let Some(canvas) = canvas
-        && let Err(e) = canvas.show_on(window, None)
-    {
+    let shown = with_state(|s| s.view.draw(s.scale).show_on(window, None));
+    if let Some(Err(e)) = shown {
         eprintln!("The window could not be drawn: {e}");
     }
 }
