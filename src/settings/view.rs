@@ -2472,27 +2472,43 @@ mod tests {
 
     #[test]
     fn a_picture_with_kept_parts_is_the_same_as_a_new_one() {
-        let mut view = view();
-        let mut check = |change: &dyn Fn(&mut View)| {
-            change(&mut view);
-            let kept = view.draw(1.0).unwrap().pixels().to_vec();
-            view.restyled();
-            assert!(view.draw(1.0).unwrap().pixels() == kept);
-        };
         let finger = |x, y| Contact { id: 0, x, y };
-        check(&|_| {});
-        check(&|view| {
-            view.touch((117.0, 72.0), &[finger(60.0, 30.0)]);
-            view.step(0.016, true);
-        });
-        check(&|view| {
-            view.hover = Some(Id::General);
-            view.changed();
-        });
-        check(&|view| {
-            view.touch((117.0, 72.0), &[]);
-            while view.step(0.016, true) {}
-        });
+        for (light, scale) in [(false, 1.0), (true, 1.5)] {
+            let mut view = view();
+            view.light = light;
+            let mut check = |change: &dyn Fn(&mut View)| {
+                change(&mut view);
+                let kept = view.draw(scale).unwrap().pixels().to_vec();
+                view.restyled();
+                assert!(view.draw(scale).unwrap().pixels() == kept);
+            };
+            check(&|_| {});
+            check(&|view| {
+                view.touch((117.0, 72.0), &[finger(60.0, 30.0)]);
+                view.step(0.016, true);
+            });
+            check(&|view| {
+                view.hover = Some(Id::General);
+                view.changed();
+            });
+            check(&|view| {
+                view.touch((117.0, 72.0), &[finger(4.0, 36.0)]);
+                while view.step(0.016, true) {}
+                assert!(view.pad.is_lit(Edge::Left));
+            });
+            // Two wide bars that overlap, in the middle of the movement and after it.
+            check(&|view| {
+                view.config.left.width_mm = 30.0;
+                view.config.bottom.width_mm = 30.0;
+                view.changed();
+                view.step(0.016, true);
+            });
+            check(&|view| while view.step(0.016, true) {});
+            check(&|view| {
+                view.touch((117.0, 72.0), &[]);
+                while view.step(0.016, true) {}
+            });
+        }
     }
 
     #[test]
