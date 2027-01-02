@@ -283,6 +283,15 @@ impl View {
         view
     }
 
+    /// How many window-sized bitmaps are in memory.
+    #[cfg(test)]
+    pub fn kept(&self) -> usize {
+        [&self.empty, &self.still, &self.frame]
+            .into_iter()
+            .flatten()
+            .count()
+    }
+
     /// Call this after a change to anything except the touches.
     pub fn changed(&mut self) {
         self.still = None;
@@ -292,6 +301,12 @@ impl View {
     /// while the window is in the background.
     pub fn restyled(&mut self) {
         (self.empty, self.still, self.frame) = (None, None, None);
+    }
+
+    /// Frees what only makes the next frame faster. The backdrop stays, because
+    /// it is slow to draw.
+    pub fn trim(&mut self) {
+        (self.still, self.frame) = (None, None);
     }
 
     /// Returns whether the picture changes. A touchpad keeps reporting a finger

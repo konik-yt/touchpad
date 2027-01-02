@@ -47,6 +47,10 @@ struct State {
     scale: f32,
     /// When the last frame was drawn, or `None` while the frame timer is off.
     last_frame: Option<Instant>,
+    /// Whether the user works in this window.
+    active: bool,
+    /// Whether the picture changed while the window was minimized or hidden.
+    stale: bool,
 }
 
 thread_local!(static STATE: RefCell<Option<State>> = const { RefCell::new(None) });
@@ -82,6 +86,8 @@ pub fn run(mut splash: Option<Splash>) -> Result<()> {
         pads,
         scale: 1.0,
         last_frame: None,
+        active: false,
+        stale: false,
     }));
 
     let corner = splash.as_ref().map(Splash::corner).unwrap_or_default();
@@ -159,7 +165,7 @@ fn create_window(corner: POINT) -> Result<HWND> {
             None,
         )?;
         fit(window, GetDpiForWindow(window), None)?;
-        if !render(window) {
+        if !paint(window) {
             with_state(|s| s.start_frames(window));
         }
         let _ = ShowWindow(window, SW_SHOWNORMAL);
@@ -285,7 +291,9 @@ extern "system" fn on_message(
         // Windows beeps for every Alt combination except Alt+Space.
         WM_SYSCHAR if wparam.0 != usize::from(VK_SPACE.0) => LRESULT(0),
         WM_ACTIVATE => {
-            if (wparam.0 & 0xFFFF) == 0 {
+            let active = (wparam.0 & 0xFFFF) != 0;
+            with_state(|s| s.active = active);
+            if !active {
                 with_state(|s| s.view.restyled());
                 default()
             } else {
@@ -293,6 +301,14 @@ extern "system" fn on_message(
                 redraw(with_state(State::reload));
                 default()
             }
+        }
+        // The window is back after it was minimized or hidden.
+        WM_WINDOWPOSCHANGED => {
+            let result = default();
+            if with_state(|s| s.stale) == Some(true) && !is_hidden(window) {
+                redraw(Some(true));
+            }
+            result
         }
         WM_KILLFOCUS => redraw(with_state(|s| s.view.capturing.take().is_some())),
         WM_SETTINGCHANGE => {
@@ -340,9 +356,27 @@ fn update(window: HWND, changed: Option<bool>) -> LRESULT {
 /// Draws the window. Windows keeps the picture, so this runs only on changes.
 /// Returns false if there was no memory for the picture.
 fn render(window: HWND) -> bool {
+    if is_hidden(window) {
+        with_state(|s| {
+            s.stale = true;
+            s.view.restyled();
+        });
+        return true;
+    }
+    paint(window)
+}
+
+fn is_hidden(window: HWND) -> bool {
+    unsafe { IsIconic(window).as_bool() || !IsWindowVisible(window).as_bool() }
+}
+
+/// Like `render`, also before the window shows up for the first time.
+fn paint(window: HWND) -> bool {
     let shown = with_state(|s| {
-        let canvas = s.view.draw(s.scale)?;
-        Some(canvas.show_on(window, None))
+        s.stale = false;
+        let shown = s.view.draw(s.scale)?.show_on(window, None);
+        s.trim();
+        Some(shown)
     });
     if let Some(Some(Err(e))) = &shown {
         eprintln!("The window could not be drawn: {e}");
@@ -403,6 +437,14 @@ impl State {
     fn stop_frames(&mut self, window: HWND) {
         let _ = unsafe { KillTimer(Some(window), FRAME_TIMER) };
         self.last_frame = None;
+        self.trim();
+    }
+
+    /// Frees memory once nothing moves and the user works in another window.
+    fn trim(&mut self) {
+        if !self.active && self.last_frame.is_none() {
+            self.view.trim();
+        }
     }
 
     /// Returns whether anything still moves.
@@ -844,7 +886,13 @@ mod tests {
         DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
     };
 
+    use windows::Win32::Graphics::Gdi::{
+        CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, GetDIBits, SelectObject,
+    };
+    use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
+
     use super::*;
+    use crate::canvas::bitmap_info;
     use crate::gesture::Contact;
 
     /// Stands for a `WM_INPUT` with the report that has the number in `wparam`.
@@ -925,6 +973,10 @@ mod tests {
             pads: Vec::new(),
             scale: 1.0,
             last_frame: None,
+            // The test window does not take the focus, but it measures a window
+            // that has it.
+            active: true,
+            stale: false,
         }
     }
 
@@ -996,23 +1048,14 @@ mod tests {
         result
     }
 
-    /// Replays made-up touches in the real window and prints how far the dots
-    /// are behind. `TOUCHPAD_AT` is a point of the screen for the window, such as
-    /// `3000,100`. The window does not take the focus. `TOUCHPAD_SLOWER=5` stretches
-    /// all work of the window to five times its length, like a slower processor.
-    /// Run it with
-    /// `cargo test --release dots_follow -- --ignored --nocapture`.
-    #[test]
-    #[ignore = "opens a window for some seconds"]
-    fn dots_follow_the_fingers() {
+    /// Opens the real window at `TOUCHPAD_AT` without taking the focus.
+    fn open_window() -> HWND {
         let at = std::env::var("TOUCHPAD_AT").expect("TOUCHPAD_AT says where the window opens");
         let (x, y) = at.split_once(',').unwrap();
         let (x, y) = (x.parse().unwrap(), y.parse().unwrap());
         unsafe {
             let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         }
-        let slower = std::env::var("TOUCHPAD_SLOWER").map_or(1, |s| s.parse().unwrap());
-        SLOWER.set(slower).unwrap();
         fonts::add();
         STATE.set(Some(state()));
         let window = unsafe {
@@ -1023,27 +1066,132 @@ mod tests {
             };
             RegisterClassW(&class);
             let style = WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT;
-            let name = w!("touchpad replay");
+            let (class, name) = (class.lpszClassName, w!("touchpad replay"));
             CreateWindowExW(
-                style,
-                class.lpszClassName,
-                name,
-                STYLE,
-                x,
-                y,
-                0,
-                0,
-                None,
-                None,
-                None,
-                None,
+                style, class, name, STYLE, x, y, 0, 0, None, None, None, None,
             )
             .unwrap()
         };
         fit(window, unsafe { GetDpiForWindow(window) }, None).unwrap();
-        render(window);
+        paint(window);
         let _ = unsafe { ShowWindow(window, SW_SHOWNOACTIVATE) };
+        window
+    }
 
+    fn pump(time: Duration) {
+        let begin = Instant::now();
+        let mut message = MSG::default();
+        while begin.elapsed() < time {
+            while unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
+                unsafe { DispatchMessageW(&message) };
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// What Windows shows of the window.
+    fn picture(window: HWND) -> Vec<u32> {
+        let mut area = RECT::default();
+        unsafe { GetWindowRect(window, &mut area) }.unwrap();
+        let (w, h) = (area.right - area.left, area.bottom - area.top);
+        let canvas = Canvas::new(w, h);
+        unsafe {
+            let dc = CreateCompatibleDC(None);
+            let bitmap = canvas.bitmap().unwrap();
+            let before = SelectObject(dc, bitmap.into());
+            // The content of a layered window needs PW_RENDERFULLCONTENT.
+            assert!(PrintWindow(window, dc, PRINT_WINDOW_FLAGS(2)).as_bool());
+            let mut pixels = vec![0u32; (w * h) as usize];
+            let mut info = bitmap_info(w, h);
+            let memory = Some(pixels.as_mut_ptr().cast());
+            GetDIBits(dc, bitmap, 0, h as u32, memory, &mut info, DIB_RGB_COLORS);
+            SelectObject(dc, before);
+            let _ = DeleteObject(bitmap.into());
+            let _ = DeleteDC(dc);
+            pixels
+        }
+    }
+
+    /// Checks the bitmaps and the picture while the user works in another window.
+    /// Run it with `TOUCHPAD_AT` like `dots_follow_the_fingers`.
+    #[test]
+    #[ignore = "opens a window for some seconds"]
+    fn the_background_keeps_one_bitmap_and_hiding_keeps_the_picture() {
+        SLOWER.set(1).unwrap();
+        let window = open_window();
+        let touch = |places: &[(f64, f64)]| {
+            let places = places.iter().map(|&(x, y)| Contact { id: 0, x, y });
+            let places: Vec<_> = places.collect();
+            with_state(|s| {
+                if s.view.touch((117.0, 72.0), &places) {
+                    s.start_frames(window);
+                }
+            });
+            pump(Duration::from_millis(1500));
+            assert!(with_state(|s| s.last_frame.is_none()).unwrap());
+        };
+        let activate = |on: usize| {
+            on_message(window, WM_ACTIVATE, WPARAM(on), LPARAM(0));
+        };
+        let kept = || {
+            let bitmaps = with_state(|s| s.view.kept()).unwrap();
+            let mut memory = PROCESS_MEMORY_COUNTERS_EX::default();
+            let size = size_of_val(&memory) as u32;
+            let counters = (&raw mut memory).cast::<PROCESS_MEMORY_COUNTERS>();
+            unsafe { GetProcessMemoryInfo(GetCurrentProcess(), counters, size) }.unwrap();
+            println!(
+                "{bitmaps} bitmaps, {:.1} MB in use, {:.1} MB committed",
+                memory.WorkingSetSize as f64 / 1e6,
+                memory.PrivateUsage as f64 / 1e6
+            );
+            bitmaps
+        };
+        let (here, there) = ([(58.0, 36.0)], [(80.0, 30.0)]);
+        touch(&here);
+        println!("active, settled:");
+        assert_eq!(kept(), 3);
+        activate(0);
+        println!("inactive:");
+        assert_eq!(kept(), 0);
+        touch(&there);
+        println!("inactive after a touch:");
+        assert_eq!(kept(), 1);
+        let risen = picture(window);
+        touch(&[]);
+        let flat = picture(window);
+        assert!(risen != flat);
+
+        for (hide, show) in [
+            (SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE),
+            (SW_HIDE, SW_SHOWNA),
+        ] {
+            let _ = unsafe { ShowWindow(window, hide) };
+            assert!(is_hidden(window));
+            touch(&there);
+            println!("minimized or hidden after a touch:");
+            assert_eq!(kept(), 0);
+            let _ = unsafe { ShowWindow(window, show) };
+            pump(Duration::from_millis(300));
+            assert!(picture(window) == risen, "the picture is old");
+            touch(&[]);
+            assert!(picture(window) == flat);
+        }
+        let _ = unsafe { DestroyWindow(window) };
+        with_state(|s| std::fs::remove_file(s.file.path()).unwrap());
+    }
+
+    /// Replays made-up touches in the real window and prints how far the dots
+    /// are behind. `TOUCHPAD_AT` is a point of the screen for the window, such as
+    /// `3000,100`. The window does not take the focus. `TOUCHPAD_SLOWER=5` stretches
+    /// all work of the window to five times its length, like a slower processor.
+    /// Run it with
+    /// `cargo test --release dots_follow -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "opens a window for some seconds"]
+    fn dots_follow_the_fingers() {
+        let slower = std::env::var("TOUCHPAD_SLOWER").map_or(1, |s| s.parse().unwrap());
+        SLOWER.set(slower).unwrap();
+        let window = open_window();
         let handle = window.0 as usize;
         let count: usize = PHASES.iter().map(|(_, count)| count).sum();
         let fed = thread::spawn(move || {
