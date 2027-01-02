@@ -83,8 +83,7 @@ pub fn run(mut splash: Option<Splash>) -> Result<()> {
     fonts::add();
     let pads = touchpad::connected();
     let size = pads.first().map(|pad| (pad.width(), pad.height()));
-    let light = theme::apps_are_light();
-    let mut view = View::new(config, size.unwrap_or((117.0, 72.0)), light);
+    let mut view = View::new(config, size.unwrap_or((117.0, 72.0)));
     view.load_icons(programs::icon);
     STATE.set(Some(State {
         view,
@@ -321,14 +320,6 @@ extern "system" fn on_message(
             result
         }
         WM_KILLFOCUS => redraw(with_state(|s| s.view.capturing.take().is_some())),
-        WM_SETTINGCHANGE => {
-            let light = theme::apps_are_light();
-            redraw(with_state(|s| {
-                s.view.light = light;
-                s.view.restyled();
-                true
-            }))
-        }
         WM_DPICHANGED => {
             let place = unsafe { *(lparam.0 as *const RECT) };
             let corner = POINT {
@@ -1005,7 +996,7 @@ mod tests {
         let count = COUNT.fetch_add(1, Ordering::Relaxed);
         let file = format!("touchpad-test-{}-{count}.toml", std::process::id());
         State {
-            view: View::new(Config::default(), (117.0, 72.0), false),
+            view: View::new(Config::default(), (117.0, 72.0)),
             file: ConfigFile::at(std::env::temp_dir().join(file)).unwrap(),
             pads: Vec::new(),
             scale: 1.0,
